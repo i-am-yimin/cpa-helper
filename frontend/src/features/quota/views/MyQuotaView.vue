@@ -123,10 +123,10 @@ onMounted(load)
       <CardContent class="grid gap-6 md:grid-cols-2">
         <template v-if="quota">
           <QuotaProgress :label="t('日配额', 'Daily quota')" :remaining="quota.daily_remaining_usd" :total="quota.daily_quota_usd" :unlimited="quota.daily_quota_usd === null">
-            <span>{{ t('重置', 'Resets') }} {{ formatDateTime(quota.daily_resets_at) }}</span>
+            <span v-if="quota.daily_quota_usd !== null">{{ t('重置', 'Resets') }} {{ formatDateTime(quota.daily_resets_at) }}</span>
           </QuotaProgress>
           <QuotaProgress :label="t('周配额', 'Weekly quota')" :remaining="quota.weekly_remaining_usd" :total="quota.weekly_quota_usd" :unlimited="quota.weekly_quota_usd === null">
-            <span>{{ t('重置', 'Resets') }} {{ formatDateTime(quota.weekly_resets_at) }}</span>
+            <span v-if="quota.weekly_quota_usd !== null">{{ t('重置', 'Resets') }} {{ formatDateTime(quota.weekly_resets_at) }}</span>
           </QuotaProgress>
         </template>
         <template v-else><Skeleton v-for="i in 2" :key="i" class="h-20 w-full" /></template>

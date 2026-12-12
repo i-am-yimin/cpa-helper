@@ -178,3 +178,18 @@ input, textarea { caret-color: var(--primary); }
 }
 
 .dashboard-metric-grid > .dashboard-metric-card { -webkit-backdrop-filter: none; backdrop-filter: none; }
+
+/* Operational surfaces: keep the outer glass; give dense data a quieter reading plane. */
+.content-scroll [data-slot="table-container"] { max-width: 100%; min-width: 0; overscroll-behavior-x: contain; }
+[data-slot="table-head"] { color: var(--cpa-text-secondary); font-weight: 600; }
+[data-slot="table-cell"] :is(code, time), [data-slot="input"][type="number"] { font-variant-numeric: tabular-nums; }
+[data-slot="table-body"] [data-slot="table-row"]:focus-within { background: color-mix(in srgb, var(--accent) 42%, transparent); }
+[data-slot="dialog-content"], [data-slot="alert-dialog-content"] { max-height: calc(100dvh - 2rem); overflow-y: auto; overscroll-behavior: contain; }
+[data-slot="sheet-content"] { overscroll-behavior: contain; }
+[data-slot="field-description"] { line-height: 1.55; text-wrap: pretty; }
+.page-toolbar { min-width: 0; }
+.page-toolbar > :first-child { min-width: 0; overflow-wrap: anywhere; }
+:where(button, summary, a, select):focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; scroll-behavior: auto !important; }
+}

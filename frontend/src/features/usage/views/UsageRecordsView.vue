@@ -4,6 +4,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { toast } from 'vue-sonner'
 import {
   CircleCheck,
+  Copy,
   Cpu,
   Database,
   KeyRound,
@@ -33,6 +34,7 @@ import {
   TableRow,
 } from '@/components/ui/table'
 import { cn } from '@/lib/utils'
+import { copyToClipboard } from '@/shared/utils/clipboard'
 import DateTimeRangePicker from '@/shared/ui/DateTimeRangePicker.vue'
 import FilterCombobox from '@/shared/ui/FilterCombobox.vue'
 import TablePaginationFooter from '@/shared/ui/TablePaginationFooter.vue'
@@ -774,41 +776,55 @@ function formatRecordCost(record: UsageRecordListItem): string {
   return record.unpriced ? t('未定价', 'Unpriced') : formatUsd(record.estimated_cost_usd)
 }
 
-const detailRows = computed(() => {
-  const record = selectedRecord.value
-  if (!record) {
-    return []
-  }
-  const rows = [
-    { label: t('时间', 'Time'), value: formatDateTime(record.timestamp) },
-    { label: t('模型', 'Model'), value: formatModelWithReasoning(record, true) },
-    { label: t('服务商', 'Provider'), value: textOrDash(record.provider) },
-    { label: t('接口', 'Endpoint'), value: textOrDash(record.endpoint) },
-    { label: t('API KEY 描述', 'API key description'), value: apiKeyDescriptionLabel(record.api_key_description) },
-    { label: t('认证类型', 'Auth type'), value: textOrDash(record.auth) },
-    { label: t('请求 ID', 'Request ID'), value: textOrDash(record.request_id) },
-    { label: t('结果', 'Result'), value: record.failed ? t('失败', 'Failed') : t('成功', 'Success') },
-    { label: t('首字耗时', 'TTFT'), value: formatPositiveLatency(record.ttft_ms) },
-    { label: t('总耗时', 'Latency'), value: formatLatency(record.latency_ms) },
-    { label: t('输入 Token', 'Input tokens'), value: formatInteger(uncachedInputTokens(record)) },
-    { label: t('缓存 Token', 'Cached tokens'), value: formatInteger(record.cached_tokens) },
-    { label: t('缓存读 Token', 'Cache read tokens'), value: formatInteger(record.cache_read_tokens) },
-    { label: t('缓存写 Token', 'Cache write tokens'), value: formatInteger(record.cache_creation_tokens) },
-    { label: t('输出 Token', 'Output tokens'), value: formatOutputWithTps(record) },
-    { label: t('思考 Token', 'Reasoning tokens'), value: formatInteger(record.reasoning_tokens) },
-    { label: t('总 Token', 'Total tokens'), value: formatInteger(record.total_tokens) },
-    { label: t('费用', 'Cost'), value: formatRecordCost(record) },
+interface DetailField { label: string; value: string; copy?: string | null }
+interface DetailGroup { title: string; fields: DetailField[] }
+const detailGroups = computed<DetailGroup[]>(() => {
+  const r = selectedRecord.value
+  if (!r) return []
+  return [
+    { title: t('请求信息', 'Request'), fields: [
+      { label: t('时间', 'Time'), value: formatDateTime(r.timestamp) },
+      { label: t('模型', 'Model'), value: formatModelWithReasoning(r, true), copy: r.model },
+      { label: t('请求 ID', 'Request ID'), value: textOrDash(r.request_id), copy: r.request_id },
+      { label: t('服务商', 'Provider'), value: textOrDash(r.provider) },
+      { label: t('接口', 'Endpoint'), value: textOrDash(r.endpoint) },
+      { label: t('认证类型', 'Auth type'), value: textOrDash(r.auth) },
+      { label: t('API KEY 描述', 'API key description'), value: apiKeyDescriptionLabel(r.api_key_description) },
+      ...(!isAccountScope.value ? [
+        { label: t('来源', 'Source'), value: textOrDash(r.source) },
+        { label: t('用户昵称', 'User nickname'), value: userLabel(r.user_label) },
+      ] : []),
+    ] },
+    { title: t('结果与耗时', 'Result & timing'), fields: [
+      { label: t('结果', 'Result'), value: r.failed ? t('失败', 'Failed') : t('成功', 'Success') },
+      { label: t('首字耗时', 'TTFT'), value: formatPositiveLatency(r.ttft_ms) },
+      { label: t('总耗时', 'Latency'), value: formatLatency(r.latency_ms) },
+    ] },
+    { title: t('用量与费用', 'Usage & cost'), fields: [
+      { label: t('费用', 'Cost'), value: formatRecordCost(r) },
+      { label: t('总 Token', 'Total tokens'), value: formatInteger(r.total_tokens) },
+      { label: t('输入 Token', 'Input tokens'), value: formatInteger(uncachedInputTokens(r)) },
+      { label: t('输出 Token', 'Output tokens'), value: formatOutputWithTps(r) },
+      { label: t('思考 Token', 'Reasoning tokens'), value: formatInteger(r.reasoning_tokens) },
+      { label: t('缓存 Token', 'Cached tokens'), value: formatInteger(r.cached_tokens) },
+      { label: t('缓存读 Token', 'Cache read tokens'), value: formatInteger(r.cache_read_tokens) },
+      { label: t('缓存写 Token', 'Cache write tokens'), value: formatInteger(r.cache_creation_tokens) },
+    ] },
   ]
-  if (!isAccountScope.value) {
-    rows.splice(
-      4,
-      0,
-      { label: t('来源', 'Source'), value: textOrDash(record.source) },
-      { label: t('用户昵称', 'User nickname'), value: userLabel(record.user_label) },
-    )
-  }
-  return rows
 })
+async function copyDetail(value: string) {
+  try {
+    await copyToClipboard(value)
+    message.success(t('已复制', 'Copied'))
+  } catch (error) {
+    message.error(errorText(error, '复制失败', 'Copy failed'))
+  }
+}
+const hasFieldFilters = computed(() => Object.entries(filterForm).some(([key, value]) => key === 'failed' ? value !== 'all' : value != null))
+function clearFieldFilters() {
+  Object.assign(filterForm, { user_id: null, api_key_description: null, provider: null, model: null, source_key: null, endpoint: null, failed: 'all' })
+  refreshAfterFilterChange()
+}
 
 let autoRefreshTimer: number | undefined
 
@@ -904,6 +920,7 @@ onBeforeUnmount(() => {
             </Button>
           </div>
         </div>
+        <Button v-if="hasFieldFilters" class="justify-self-start" variant="link" size="sm" @click="clearFieldFilters">{{ t('清除条件，保留时间范围', 'Clear filters, keep date range') }}</Button>
       </div>
     </section>
 
@@ -1007,7 +1024,7 @@ onBeforeUnmount(() => {
     <Sheet v-model:open="drawerOpen">
       <SheetContent
         side="right"
-        class="w-full overflow-y-auto data-[side=right]:border-l-0 data-[side=right]:sm:w-[88vw] data-[side=right]:sm:max-w-[1080px]"
+        class="overflow-y-auto data-[side=right]:w-full data-[side=right]:sm:w-[88vw] data-[side=right]:sm:max-w-[1080px]"
       >
         <SheetHeader>
           <SheetTitle>{{ t('请求事件详情', 'Request event details') }}</SheetTitle>
@@ -1016,15 +1033,22 @@ onBeforeUnmount(() => {
           </SheetDescription>
         </SheetHeader>
         <div class="sheet-body">
-          <h3 class="drawer-section-title">{{ t('结构化信息', 'Structured information') }}</h3>
-          <div class="detail-grid">
-            <div v-for="row in detailRows" :key="row.label" class="detail-item">
-              <div class="detail-label">{{ row.label }}</div>
-              <div class="detail-value">{{ row.value }}</div>
-            </div>
-          </div>
-          <h3 class="drawer-section-title">{{ t('原始数据', 'Raw data') }}</h3>
-          <pre class="mono-json">{{ jsonPretty(selectedRecord?.raw_json ?? {}) }}</pre>
+          <section v-for="group in detailGroups" :key="group.title">
+            <h3 class="drawer-section-title">{{ group.title }}</h3>
+            <dl class="detail-grid">
+              <div v-for="row in group.fields" :key="row.label" class="detail-item">
+                <dt class="detail-label">{{ row.label }}</dt>
+                <dd class="detail-value">
+                  {{ row.value }}
+                  <Button v-if="row.copy" variant="ghost" size="icon-sm" :aria-label="t(`复制${row.label}`, `Copy ${row.label}`)" @click="copyDetail(row.copy)"><Copy /></Button>
+                </dd>
+              </div>
+            </dl>
+          </section>
+          <details class="record-evidence" :open="selectedRecord?.failed">
+            <summary>{{ selectedRecord?.failed ? t('失败记录 · 原始数据', 'Failed request · raw data') : t('原始数据', 'Raw data') }}</summary>
+            <pre class="mono-json">{{ jsonPretty(selectedRecord?.raw_json ?? {}) }}</pre>
+          </details>
         </div>
       </SheetContent>
     </Sheet>
@@ -1157,6 +1181,10 @@ onBeforeUnmount(() => {
   padding: 0 16px 16px;
 }
 
+.record-evidence { min-width: 0; border-top: 1px solid var(--border); padding-top: 14px; }
+.record-evidence summary { cursor: pointer; font-weight: 600; }
+.record-evidence pre { margin-top: 10px; overflow: auto; }
+.detail-value :deep(button) { vertical-align: middle; }
 .drawer-section-title:not(:first-child) {
   margin-top: 16px;
 }

@@ -480,19 +480,19 @@ test('all migrated routes render and core controls remain interactive', async ({
     }
   })
   expect(headerLayout).not.toBeNull()
-  expect(headerLayout?.titleInset).toBeCloseTo(77, 0)
-  expect(headerLayout?.titleWeight).toBe('500')
+  expect(headerLayout?.titleInset).toBeCloseTo(93, 0)
+  expect(headerLayout?.titleWeight).toBe('550')
   const analyticsQuickRangeTabs = page.locator('.quick-ranges[data-slot="tabs"]')
   await expect(analyticsQuickRangeTabs.getByRole('tablist')).toHaveAccessibleName(/快捷时间范围|Quick time ranges/)
   await expect(analyticsQuickRangeTabs.getByRole('tab')).toHaveCount(6)
-  await expect(page.locator('body')).toHaveCSS('font-family', '"Inter Variable", "Microsoft YaHei", "PingFang SC", sans-serif')
+  await expect(page.locator('body')).toHaveCSS('font-family', /SF Pro Text.*Inter Variable.*PingFang SC.*Microsoft YaHei/)
   expect(await page.locator('body').evaluate((element) => getComputedStyle(element).fontSynthesis)).toContain('weight')
   const analyticsRangeTrigger = page.locator('[data-slot="date-time-range-trigger"]')
   const analyticsRangeBox = await analyticsRangeTrigger.boundingBox()
   expect(analyticsRangeBox?.width ?? 0).toBeGreaterThanOrEqual(420)
-  expect(analyticsRangeBox?.height).toBe(36)
+  expect(analyticsRangeBox?.height).toBe(40)
   expect(await analyticsRangeTrigger.innerText()).not.toMatch(/\d{2}:\d{2}:\d{2}/)
-  await expect(analyticsQuickRangeTabs.getByRole('tablist')).toHaveCSS('height', '36px')
+  await expect(analyticsQuickRangeTabs.getByRole('tablist')).toHaveCSS('height', '40px')
   await expect(analyticsRangeTrigger).toHaveCSS('font-size', '14px')
   expect(await analyticsRangeTrigger.locator('[data-slot="date-time-range-start"], [data-slot="date-time-range-end"]').evaluateAll(
     (elements) => elements.every((element) => element.scrollWidth <= element.clientWidth),
@@ -513,7 +513,7 @@ test('all migrated routes render and core controls remain interactive', async ({
   expect(Math.abs(analyticsFilterLayout.rightInset)).toBeLessThanOrEqual(1)
   const analyticsSearchableFilter = analyticsFilterRow.locator('.filter-combobox-trigger').first()
   await expect(analyticsSearchableFilter).toHaveCSS('font-weight', '400')
-  await expect(analyticsSearchableFilter).toHaveCSS('height', '36px')
+  await expect(analyticsSearchableFilter).toHaveCSS('height', '40px')
   await expect(analyticsSearchableFilter).toHaveCSS('font-size', '14px')
   await analyticsSearchableFilter.click()
   const analyticsFilterPopup = page.locator('[data-slot="combobox-content"]')
@@ -782,7 +782,7 @@ test('all migrated routes render and core controls remain interactive', async ({
   expect(upstreamAlignment).not.toBeNull()
   expect(upstreamAlignment?.yDifference).toBeLessThanOrEqual(1)
   expect(upstreamAlignment?.heightDifference).toBeLessThanOrEqual(1)
-  await expect(upstreamCreateButton).toHaveCSS('height', '36px')
+  await expect(upstreamCreateButton).toHaveCSS('height', '40px')
   await expect(upstreamCreateButton).toHaveCSS('cursor', 'pointer')
   await upstreamCreateButton.click()
   const upstreamDrawer = page.locator('[data-slot="sheet-content"]')
@@ -798,7 +798,7 @@ test('all migrated routes render and core controls remain interactive', async ({
   const adminSwitch = page.locator('button[role="switch"]').first()
   await adminSwitch.click()
   await expect(adminSwitch).toHaveAttribute('data-state', 'checked')
-  await expect(adminSwitch.locator('[data-slot="switch-thumb"]')).toHaveCSS('border-top-width', '1px')
+  await expect(adminSwitch.locator('[data-slot="switch-thumb"]')).toHaveCSS('background-color', 'rgb(255, 255, 255)')
   await page.getByRole('button', { name: /取消|Cancel/ }).click()
 
   const usageRecordFixture = {
@@ -922,6 +922,13 @@ test('all migrated routes render and core controls remain interactive', async ({
   await expect(requestDetailSheet).toContainText(/API KEY 描述|API key description/)
   await expect(requestDetailSheet).toContainText('E2E key')
   await expect(requestDetailSheet).toContainText('openai')
+  await expect(requestDetailSheet.getByRole('heading', { name: /结果与耗时|Result & timing/ })).toBeVisible()
+  await page.context().grantPermissions(['clipboard-read', 'clipboard-write'])
+  await requestDetailSheet.getByRole('button', { name: /复制请求 ID|Copy Request ID/ }).click()
+  await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(usageRecordFixture.request_id)
+  await expect(requestDetailSheet.locator('.mono-json')).toBeHidden()
+  await requestDetailSheet.locator('summary').click()
+  await expect(requestDetailSheet.locator('.mono-json')).toBeVisible()
   await requestDetailSheet.getByRole('button', { name: /Close/ }).click()
 
   await page.goto('/account/records')
@@ -1026,8 +1033,8 @@ test('all migrated routes render and core controls remain interactive', async ({
   const endpointRightInset =
     ((endpointGroupBox?.x ?? 0) + (endpointGroupBox?.width ?? 0)) -
     ((endpointLastButtonBox?.x ?? 0) + (endpointLastButtonBox?.width ?? 0))
-  expect(endpointLeftInset).toBeCloseTo(5, 0)
-  expect(endpointRightInset).toBeCloseTo(5, 0)
+  expect(endpointLeftInset).toBeCloseTo(4, 0)
+  expect(endpointRightInset).toBeCloseTo(4, 0)
   expect(
     Math.abs(endpointLeftInset - endpointRightInset),
   ).toBeLessThanOrEqual(1)
@@ -1113,16 +1120,16 @@ test('available models shows the regular, peak, long-context and FAST rate tiers
 
 test('theme and mobile navigation survive the migration', async ({ page }) => {
   await setupOrLogin(page)
-  await expect(page.locator('[data-slot="sidebar"][data-variant="inset"]')).toBeVisible()
+  await expect(page.locator('[data-slot="sidebar"][data-variant="sidebar"]')).toBeVisible()
   await expect.poll(() =>
     page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue('--cpa-primary').trim()),
-  ).toBe(await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue('--color-accent-600').trim()))
-  await expect(page.locator('[data-slot="sidebar-container"]')).toHaveCSS('border-right-width', '0px')
-  await expect(page.locator('[data-slot="sidebar-container"]')).toHaveCSS('width', '256px')
+  ).toBe(await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue('--primary').trim()))
+  await expect(page.locator('[data-slot="sidebar-container"]')).toHaveCSS('border-right-width', '1px')
+  await expect(page.locator('[data-slot="sidebar-container"]')).toHaveCSS('width', '246px')
   const usageMenuButton = page.getByRole('button', { name: /用量分析|Usage Analytics/ })
   await expect(usageMenuButton).toHaveCSS('cursor', 'pointer')
-  await expect(usageMenuButton).toHaveCSS('font-size', '14px')
-  await expect(usageMenuButton).toHaveCSS('height', '32px')
+  await expect(usageMenuButton).toHaveCSS('font-size', '13px')
+  await expect(usageMenuButton).toHaveCSS('height', '40px')
   await expect(page.locator('a[href*="github.com/walkingddd/CPA-Helper"]')).toHaveCount(0)
   const desktopUserMenuButton = page.getByRole('button', { name: /管理员.*admin|Admin.*admin/i })
   await expect(desktopUserMenuButton.locator('.lucide-ellipsis-vertical')).toBeVisible()
@@ -1165,13 +1172,13 @@ test('theme and mobile navigation survive the migration', async ({ page }) => {
   await expect(page.locator('html')).toHaveClass(/dark/)
   await expect.poll(() =>
     page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue('--cpa-primary').trim()),
-  ).toBe(await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue('--color-accent-400').trim()))
-  await expect(page.locator('[data-slot="sidebar-container"]')).toHaveCSS('border-right-width', '0px')
+  ).toBe(await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue('--primary').trim()))
+  await expect(page.locator('[data-slot="sidebar-container"]')).toHaveCSS('border-right-width', '1px')
 
   await page.setViewportSize({ width: 390, height: 844 })
   await page.reload()
   await page.getByRole('button', { name: /打开导航|Open navigation/ }).click()
-  await expect(page.locator('[data-mobile="true"]')).toHaveCSS('border-right-color', await page.locator('[data-mobile="true"]').evaluate(el => { const probe = document.createElement('span'); probe.style.color = 'var(--sidebar-border)'; el.append(probe); const color = getComputedStyle(probe).color; probe.remove(); return color }))
+  await expect(page.locator('[data-mobile="true"]')).toHaveCSS('border-right-color', await page.locator('[data-mobile="true"]').evaluate(el => { const probe = document.createElement('span'); probe.style.color = 'var(--cpa-glass-border)'; el.append(probe); const color = getComputedStyle(probe).color; probe.remove(); return color }))
   await expect(page.locator('[data-mobile="true"]')).toHaveCSS('width', '288px')
   await expect(page.locator('.mobile-brand-copy strong')).toBeVisible()
   await expect(page.locator('.mobile-version-badge')).toHaveCount(0)
