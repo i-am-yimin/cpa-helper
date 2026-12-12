@@ -16,12 +16,18 @@ const { t, errorText } = useI18n()
 const state = ref<CodexQuotaPolicy>()
 const mode = ref<CodexQuotaRule['mode']>(props.name ? 'inherit' : 'off')
 const fiveEnabled = ref(false), weekEnabled = ref(false)
-const five = ref('10'), week = ref('10'), busy = ref(false), ready = ref(!!props.name), error = ref('')
+const five = ref<string | number>('10'), week = ref<string | number>('10'), busy = ref(false), ready = ref(!!props.name), error = ref('')
 const baseline = ref('')
 const serialized = computed(() => JSON.stringify([mode.value, fiveEnabled.value, weekEnabled.value, five.value, week.value]))
 const dirty = computed(() => !!baseline.value && serialized.value !== baseline.value)
 watch(dirty, value => emit('dirty', value))
 function apply(value?: CodexQuotaPolicy) {
+  // Older servers omitted the configured fields. Only the global rule can
+  // safely use effective_rule; an account may inherit a different rule.
+  if (!props.name && value && !value.mode && value.effective_rule) {
+    value = { ...value, ...value.effective_rule }
+  }
+  error.value = ''
   state.value = value
   mode.value = value?.mode || (props.name ? 'inherit' : 'off')
   fiveEnabled.value = value?.five_hour_remaining != null
@@ -38,16 +44,31 @@ async function load() {
   finally { busy.value = false }
 }
 onMounted(() => { if (!props.name) void load() })
-async function save() {
-  error.value = ''
-  const threshold = (enabled: boolean, value: string) => enabled ? (String(value).trim() ? Number(value) : Number.NaN) : null
-  const rule: CodexQuotaRule = { mode: mode.value, five_hour_remaining: threshold(fiveEnabled.value, five.value), week_remaining: threshold(weekEnabled.value, week.value) }
-  if (rule.mode === 'custom' && (![rule.five_hour_remaining, rule.week_remaining].some(v => v != null) || [rule.five_hour_remaining, rule.week_remaining].some(v => v != null && (!Number.isInteger(v) || v < 0 || v > 100)))) {
-    error.value = t('至少启用一个窗口，剩余下限须为 0–100 的整数。', 'Enable a window and enter an integer from 0 to 100.'); return
+function threshold(enabled: boolean, value: string | number) {
+  if (!enabled) return null
+  return String(value).trim() ? Number(value) : Number.NaN
+}
+const draft = computed<CodexQuotaRule>(() => ({
+  mode: mode.value,
+  five_hour_remaining: threshold(fiveEnabled.value, five.value),
+  week_remaining: threshold(weekEnabled.value, week.value),
+}))
+const validation = computed(() => {
+  if (mode.value !== 'custom') return ''
+  if (!fiveEnabled.value && !weekEnabled.value) {
+    return t('请先勾选 5 小时或周窗口，再保存暂停规则。', 'Select the 5-hour or weekly window before saving.')
   }
+  const limits = [draft.value.five_hour_remaining, draft.value.week_remaining]
+  return limits.some(v => v != null && (!Number.isInteger(v) || v < 0 || v > 100))
+    ? t('剩余额度下限须为 0–100 的整数。', 'Enter an integer from 0 to 100 for each selected window.') : ''
+})
+watch(serialized, () => { error.value = '' })
+async function save() {
+  if (busy.value || props.disabled || !dirty.value || validation.value) return
+  error.value = ''
   busy.value = true
   try {
-    apply(await saveCodexQuotaPolicy(rule, props.name))
+    apply(await saveCodexQuotaPolicy(draft.value, props.name))
     emit('dirty', false)
     toast.success(t('规则已保存；巡检确认额度恢复后自动恢复优先级与路由', 'Rules saved. Inspection restores priority and routing once quota has recovered.'))
     emit('saved')
@@ -90,10 +111,10 @@ async function save() {
     <p v-if="state?.paused" class="quota-policy-paused" role="status">{{ t('额度触发暂停', 'Paused by quota') }} · {{ state.reason }}<br>{{ state.sync_state === 'paused' ? t('CPA 已确认停止路由', 'CPA confirmed routing is disabled') : t('暂停尚未确认，请检查同步状态', 'Pause not confirmed; check synchronization') }} · {{ formatDateTime(state.paused_at) }}</p>
     <p v-if="state?.sync_error" class="text-destructive" role="alert">{{ t('同步失败', 'Sync failed') }}：{{ state.sync_error }}</p>
     <p v-if="state?.manual_disabled" class="quota-policy-hint">{{ t('此凭证另有人工禁用，不会自动启用。需先用列表中的启用开关解除人工禁用。', 'This credential is also manually disabled and will not be enabled automatically. Clear manual disable with the list toggle first.') }}</p>
-    <p v-if="error" class="text-destructive" role="alert">{{ error }}</p>
+    <p v-if="validation || error" class="text-destructive text-sm" role="alert">{{ validation || error }}</p>
     <div class="quota-policy-footer">
       <span>{{ t('关闭阈值不会立即放行；下次巡检确认额度恢复后自动恢复，也可在列表中手动恢复。此规则会实际执行，不受巡检模拟模式影响。', 'Disabling thresholds does not immediately resume routing. The next inspection restores routing after confirming quota recovery; manual resume is also available in the list. These rules apply even during inspection dry runs.') }}</span>
-      <div class="quota-policy-actions"><Button v-if="dirty" variant="ghost" :disabled="busy" @click="apply(state)">{{ t('放弃更改', 'Discard changes') }}</Button><Button v-if="ready" :disabled="busy || disabled || !dirty" @click="save">{{ busy ? t('保存中…', 'Saving…') : t('保存暂停规则', 'Save pause rules') }}</Button><Button v-else variant="outline" :disabled="busy" @click="load">{{ busy ? t('加载中…', 'Loading…') : t('重试', 'Retry') }}</Button></div>
+      <div class="quota-policy-actions"><Button v-if="dirty" variant="ghost" :disabled="busy" @click="apply(state)">{{ t('放弃更改', 'Discard changes') }}</Button><Button v-if="ready" :disabled="busy || disabled || !dirty || !!validation" @click="save">{{ busy ? t('保存中…', 'Saving…') : t('保存暂停规则', 'Save pause rules') }}</Button><Button v-else variant="outline" :disabled="busy" @click="load">{{ busy ? t('加载中…', 'Loading…') : t('重试', 'Retry') }}</Button></div>
     </div>
   </section>
 </template>

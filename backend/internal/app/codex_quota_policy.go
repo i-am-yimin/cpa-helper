@@ -27,7 +27,11 @@ type codexQuotaObservation struct {
 }
 
 type codexQuotaPolicy struct {
-	codexQuotaRule
+	// Keep these fields explicit: writeJSON skips unexported embedded types,
+	// whereas encoding/json flattens them when persisting a policy.
+	Mode              string                  `json:"mode"`
+	FiveHourRemaining *int                    `json:"five_hour_remaining"`
+	WeekRemaining     *int                    `json:"week_remaining"`
 	EffectiveRule     *codexQuotaRule         `json:"effective_rule,omitempty"`
 	Paused            bool                    `json:"paused"`
 	PausedAt          *time.Time              `json:"paused_at,omitempty"`
@@ -46,6 +50,10 @@ type codexQuotaPolicy struct {
 	Version           int64                   `json:"version"`
 }
 
+func (p *codexQuotaPolicy) configuredRule() codexQuotaRule {
+	return codexQuotaRule{Mode: p.Mode, FiveHourRemaining: p.FiveHourRemaining, WeekRemaining: p.WeekRemaining}
+}
+
 func (a *App) lockCodexAuth(name string) func() {
 	// Global edits cannot race a resume checked against the previous global rule.
 	a.codexPolicyMu.RLock()
@@ -56,7 +64,7 @@ func (a *App) lockCodexAuth(name string) func() {
 }
 
 func (a *App) getCodexQuotaPolicy(ctx context.Context, name string) (*codexQuotaPolicy, error) {
-	state := &codexQuotaPolicy{codexQuotaRule: codexQuotaRule{Mode: "inherit"}}
+	state := &codexQuotaPolicy{Mode: "inherit"}
 	if name == "" {
 		state.Mode = "off"
 	}
@@ -87,13 +95,13 @@ func (a *App) saveCodexQuotaPolicy(ctx context.Context, name string, state *code
 }
 
 func (a *App) effectiveCodexQuotaRule(ctx context.Context, state *codexQuotaPolicy) (codexQuotaRule, error) {
-	rule := state.codexQuotaRule
+	rule := state.configuredRule()
 	if rule.Mode == "inherit" {
 		global, err := a.getCodexQuotaPolicy(ctx, "")
 		if err != nil {
 			return rule, err
 		}
-		rule = global.codexQuotaRule
+		rule = global.configuredRule()
 	}
 	if rule.Mode != "custom" {
 		return codexQuotaRule{Mode: "off"}, nil
@@ -572,7 +580,7 @@ func (a *App) handleCodexQuotaPolicy(w http.ResponseWriter, r *http.Request, nam
 		if err := validateCodexQuotaRule(rule, global); err != nil {
 			return err
 		}
-		state.codexQuotaRule = rule
+		state.Mode, state.FiveHourRemaining, state.WeekRemaining = rule.Mode, rule.FiveHourRemaining, rule.WeekRemaining
 		if err := a.saveCodexQuotaPolicy(r.Context(), name, state); err != nil {
 			return err
 		}
@@ -642,9 +650,9 @@ func (a *App) reconcileCodexQuotaPolicies(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	needed := codexQuotaRuleEnabled(global.codexQuotaRule)
+	needed := codexQuotaRuleEnabled(global.configuredRule())
 	for _, state := range states {
-		needed = needed || state.Paused || codexQuotaRuleEnabled(state.codexQuotaRule)
+		needed = needed || state.Paused || codexQuotaRuleEnabled(state.configuredRule())
 	}
 	if !needed {
 		return nil
@@ -661,7 +669,7 @@ func (a *App) reconcileCodexQuotaPolicies(ctx context.Context) error {
 		}
 		name := keeperString(remote["name"])
 		state, ok := states[name]
-		if !state.Paused && !(state.Mode == "custom" && codexQuotaRuleEnabled(state.codexQuotaRule)) && !((!ok || state.Mode == "inherit") && codexQuotaRuleEnabled(global.codexQuotaRule)) {
+		if !state.Paused && !(state.Mode == "custom" && codexQuotaRuleEnabled(state.configuredRule())) && !((!ok || state.Mode == "inherit") && codexQuotaRuleEnabled(global.configuredRule())) {
 			continue
 		}
 		select {

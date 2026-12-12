@@ -79,7 +79,7 @@ func quotaGuardFixture(t *testing.T) (*App, AppConfig, *quotaGuardCPA) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	state := &codexQuotaPolicy{codexQuotaRule: codexQuotaRule{Mode: "custom", FiveHourRemaining: quotaInt(10)}}
+	state := &codexQuotaPolicy{Mode: "custom", FiveHourRemaining: quotaInt(10)}
 	if err := a.saveCodexQuotaPolicy(context.Background(), "guard.json", state); err != nil {
 		t.Fatal(err)
 	}
@@ -564,7 +564,7 @@ func TestCodexQuotaConcurrentPriorityChangesCannotBypassActiveGuard(t *testing.T
 func TestCodexQuotaPerAccountOverrideAndZeroThreshold(t *testing.T) {
 	a := newQuotaTestApp(t)
 	ctx := context.Background()
-	global := &codexQuotaPolicy{codexQuotaRule: codexQuotaRule{Mode: "custom", FiveHourRemaining: quotaInt(10), WeekRemaining: quotaInt(5)}}
+	global := &codexQuotaPolicy{Mode: "custom", FiveHourRemaining: quotaInt(10), WeekRemaining: quotaInt(5)}
 	if err := a.saveCodexQuotaPolicy(ctx, "", global); err != nil {
 		t.Fatal(err)
 	}
@@ -577,15 +577,15 @@ func TestCodexQuotaPerAccountOverrideAndZeroThreshold(t *testing.T) {
 		{codexQuotaRule{Mode: "custom", FiveHourRemaining: quotaInt(0)}, "custom", quotaInt(0)},
 		{codexQuotaRule{Mode: "off", FiveHourRemaining: quotaInt(0)}, "off", nil},
 	} {
-		rule, err := a.effectiveCodexQuotaRule(ctx, &codexQuotaPolicy{codexQuotaRule: tc.rule})
+		rule, err := a.effectiveCodexQuotaRule(ctx, &codexQuotaPolicy{Mode: tc.rule.Mode, FiveHourRemaining: tc.rule.FiveHourRemaining, WeekRemaining: tc.rule.WeekRemaining})
 		if err != nil || rule.Mode != tc.wantMode || !reflect.DeepEqual(rule.FiveHourRemaining, tc.wantFive) {
 			t.Fatalf("bad rule inheritance: %#v %v", rule, err)
 		}
 	}
 }
 
-func TestCodexQuotaPolicyAPIRequiresAuthAndExplicitResumePriority(t *testing.T) {
-	a, cfg, mock := quotaGuardFixture(t)
+func quotaPolicyClient(t *testing.T, a *App) (func(string, string, string, []*http.Cookie) *httptest.ResponseRecorder, []*http.Cookie) {
+	t.Helper()
 	handler := a.Routes()
 	request := func(method, path, body string, cookies []*http.Cookie) *httptest.ResponseRecorder {
 		r := httptest.NewRequest(method, path, bytes.NewBufferString(body))
@@ -602,6 +602,50 @@ func TestCodexQuotaPolicyAPIRequiresAuthAndExplicitResumePriority(t *testing.T) 
 		t.Fatalf("setup: %d %s", setup.Code, setup.Body.String())
 	}
 	cookies := setup.Result().Cookies()
+	return request, cookies
+}
+
+func TestCodexQuotaPolicyConfiguredFieldsRoundTrip(t *testing.T) {
+	a, _, _ := quotaGuardFixture(t)
+	request, cookies := quotaPolicyClient(t, a)
+	// The HTTP serializer is different from the database JSON encoder. Check
+	// both the immediate response and the fresh read that populates the UI.
+	for _, tc := range []struct{ path, body, effectiveMode string }{
+		{"/api/codex-keeper/quota-policy", `{"mode":"custom","five_hour_remaining":5,"week_remaining":1}`, "custom"},
+		{"/api/codex-keeper/accounts/guard.json/quota-policy", `{"mode":"inherit","five_hour_remaining":null,"week_remaining":null}`, "custom"},
+		{"/api/codex-keeper/accounts/guard.json/quota-policy", `{"mode":"off","five_hour_remaining":null,"week_remaining":1}`, "off"},
+		{"/api/codex-keeper/accounts/guard.json/quota-policy", `{"mode":"custom","five_hour_remaining":0,"week_remaining":null}`, "custom"},
+	} {
+		var want map[string]any
+		if err := json.Unmarshal([]byte(tc.body), &want); err != nil {
+			t.Fatal(err)
+		}
+		for _, method := range []string{http.MethodPut, http.MethodGet} {
+			body := ""
+			if method == http.MethodPut {
+				body = tc.body
+			}
+			res := request(method, tc.path, body, cookies)
+			var got map[string]any
+			if res.Code != http.StatusOK || json.Unmarshal(res.Body.Bytes(), &got) != nil {
+				t.Fatalf("%s %s: %d %s", method, tc.path, res.Code, res.Body.String())
+			}
+			for key, expected := range want {
+				if v, ok := got[key]; !ok || v != expected {
+					t.Fatalf("%s %s: expected %s=%v, got %s", method, tc.path, key, expected, res.Body.String())
+				}
+			}
+			effective, _ := got["effective_rule"].(map[string]any)
+			if effective["mode"] != tc.effectiveMode {
+				t.Fatalf("wrong effective rule: %s", res.Body.String())
+			}
+		}
+	}
+}
+
+func TestCodexQuotaPolicyAPIRequiresAuthAndExplicitResumePriority(t *testing.T) {
+	a, cfg, mock := quotaGuardFixture(t)
+	request, cookies := quotaPolicyClient(t, a)
 	if got := request(http.MethodPut, "/api/codex-keeper/quota-policy", `{"mode":"off"}`, nil); got.Code != http.StatusUnauthorized {
 		t.Fatalf("unauthorized quota mutation: %d", got.Code)
 	}
