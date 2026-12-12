@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { quotaStatusTitle } from '@/features/quota/status'
 import type { Component } from 'vue'
 import { computed, onMounted, ref, watch } from 'vue'
 import TutorialGuide from '@/features/tutorials/components/TutorialGuide.vue'
@@ -214,7 +215,7 @@ interface ApiKeyMetricCard {
   label: string
   value: string
   footnote: string
-  tone: 'primary' | 'blue' | 'purple' | 'green'
+  tone: 'primary' | 'blue' | 'purple' | 'green' | 'danger' | 'warning'
   icon: Component
 }
 
@@ -262,8 +263,8 @@ const apiKeyMetrics = computed<ApiKeyMetricCard[]>(() => {
       key: 'quota',
       label: t('可用余额', 'Available balance'),
       value: quotaValueText(quota),
-      footnote: quotaFootnote(quota),
-      tone: quota?.paused ? 'purple' : 'green',
+      footnote: quotaStatusTitle(quota),
+      tone: !quota ? 'primary' : quota.paused ? 'danger' : quota.sync_error || quota.unpriced_records ? 'warning' : 'green',
       icon: CircleDollarSign,
     },
   ]
@@ -487,33 +488,6 @@ function quotaValueText(quota: UserQuotaStatus | null): string {
   }
   const total = quota.available_usd
   return formatUsd(total)
-}
-
-function quotaFootnote(quota: UserQuotaStatus | null): string {
-  if (!quota) {
-    return t('额度加载中', 'Quota loading')
-  }
-  if (quota.unlimited) {
-    return t(
-      '日配额 无限制 / 周配额 无限制',
-      'Daily quota unlimited / Weekly quota unlimited',
-    )
-  }
-  const balancesText = t(
-    `日配额剩余 ${formatUsd(quota.daily_remaining_usd ?? 0)} / 周配额剩余 ${formatUsd(quota.weekly_remaining_usd ?? 0)} / 额度卡 ${formatUsd(quota.cards_remaining_usd ?? 0)}`,
-    `Daily quota remaining ${formatUsd(quota.daily_remaining_usd ?? 0)} / Weekly quota remaining ${formatUsd(quota.weekly_remaining_usd ?? 0)} / Cards ${formatUsd(quota.cards_remaining_usd ?? 0)}`,
-  )
-  const notes: string[] = []
-  if (quota.sync_error) {
-    notes.push(t('Key 同步异常', 'Key sync error'))
-  }
-  if (quota.unpriced_records > 0) {
-    notes.push(t(`未定价 ${formatInteger(quota.unpriced_records)} 条`, `${formatInteger(quota.unpriced_records)} unpriced records`))
-  }
-  if (quota.paused) {
-    notes.push(t('Key 已因余额暂停', 'Key paused due to balance'))
-  }
-  return notes.length > 0 ? `${balancesText} · ${notes.join(' · ')}` : balancesText
 }
 
 function modelOptionLabel(model: AvailableModel): string {
@@ -918,7 +892,7 @@ onMounted(refresh)
             <component :is="metric.icon" class="size-5" />
           </div>
         </CardHeader>
-        <CardContent class="truncate text-xs text-muted-foreground" :title="metric.footnote">
+        <CardContent class="text-xs text-muted-foreground" :class="metric.key === 'quota' ? 'break-words' : 'truncate'" :title="metric.footnote">
           {{ metric.footnote }}
         </CardContent>
       </Card>
@@ -1407,6 +1381,8 @@ onMounted(refresh)
   color: var(--chart-4);
 }
 
+.api-key-metric.is-warning .api-key-metric__icon { color: var(--cpa-warning); background: var(--cpa-warning-weak); }
+.api-key-metric.is-danger .api-key-metric__icon { color: var(--cpa-danger); background: var(--cpa-danger-weak); }
 .api-key-metric.is-green .api-key-metric__icon {
   background: color-mix(in srgb, var(--cpa-success) 12%, transparent);
   color: var(--cpa-success);
