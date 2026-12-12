@@ -151,6 +151,15 @@ func TestQuotaAPIPermissionsAndAccountStatus(t *testing.T) {
 		t.Fatalf("updated quota = %#v, want both configured quotas", updated)
 	}
 
+	for _, invalid := range []map[string]any{
+		{}, {"daily_quota_usd": nil}, {"weekly_quota_usd": 1},
+		{"daily_quota_usd": -1, "weekly_quota_usd": nil},
+		{"daily_quota_usd": nil, "weekly_quota_usd": "0"},
+		{"daily_quota_usd": nil, "weekly_quota_usd": nil, "extra": true},
+	} {
+		requestJSONExpectStatus(t, handler, http.MethodPut, "/api/users/"+strconv.Itoa(member.ID)+"/quota", invalid, adminCookies, http.StatusUnprocessableEntity)
+	}
+
 	memberCookies := requestJSON(t, handler, http.MethodPost, "/api/auth/login", map[string]any{
 		"username": "member",
 		"password": "member-password",
