@@ -175,16 +175,54 @@ const allRows = computed<Row[]>(() => [
     })),
   ),
 ])
+type StatusKey = 'all' | 'enabled' | 'paused' | 'error' | 'disabled'
+const status = ref<StatusKey>('all')
+const lastRefresh = ref('')
+const quotaErrors = reactive(new Set<string>())
+const incomplete = computed(() => loadErrors.value.length > 0)
+const filtered = computed(() => !!search.value || provider.value !== 'all' || source.value !== 'all' || status.value !== 'all')
+function clearFilters() {
+  search.value = ''
+  provider.value = source.value = status.value = 'all'
+}
+function describeRow(row: Row) {
+  const account = row.account
+  const policy = account?.quota_policy
+  const snapshot = account && row.provider === 'antigravity' ? quotas.value[account.name] : undefined
+  const paused = !!policy?.paused
+  const disabled = !!policy?.manual_disabled || (row.disabled && !paused && !policy?.credential_blocked)
+  const issues: string[] = []
+  if (policy?.sync_error) issues.push(t('同步失败', 'Sync failed'))
+  if (policy?.credential_blocked) issues.push(t('凭证失效', 'Invalid credential'))
+  else if (account?.unavailable || account?.status === 'error') issues.push(t('暂不可用', 'Unavailable'))
+  if (account && (quotaErrors.has(account.name) || snapshot?.error)) issues.push(t('额度查询失败', 'Quota lookup failed'))
+  if (snapshot?.groups.some(group => group.degraded)) issues.push(t('分组降级', 'Group degraded'))
+  const labels = [...issues]
+  if (paused) labels.push(policy?.sync_state === 'paused' ? t('额度暂停', 'Quota paused') : t('暂停待同步', 'Pause pending sync'))
+  if (disabled) labels.push(policy?.manual_disabled ? t('人工禁用', 'Manually disabled') : t('已禁用', 'Disabled'))
+  return { ...row, labels, matches: { all: true, enabled: !row.disabled, paused, error: !!issues.length, disabled },
+    windows: account && row.provider === 'codex' ? codexWindows(account) : [], summary: quotaSummary(row) }
+}
+const described = computed(() => allRows.value.map(describeRow))
+const statusOptions = computed(() => {
+  const labels: Record<StatusKey, string> = {
+    all: t('全部上游', 'All upstreams'), enabled: t('已启用', 'Enabled'), paused: t('额度暂停', 'Quota paused'),
+    error: t('异常', 'Issues'), disabled: t('已禁用', 'Disabled'),
+  }
+  return (Object.keys(labels) as StatusKey[]).map(key => ({ key, label: labels[key],
+    count: described.value.filter(row => row.matches[key]).length }))
+})
 const providers = computed(() => [
   ...new Set(allRows.value.map((row) => row.provider)),
 ])
 const rows = computed(() =>
-  allRows.value
+  described.value
     .filter(
       (row) =>
+        row.matches[status.value] &&
         (provider.value === 'all' || row.provider === provider.value) &&
         (source.value === 'all' || row.kind === source.value) &&
-        `${row.name} ${row.provider} ${row.account?.name ?? ''}`
+        `${row.name} ${row.provider} ${providerLabels[row.provider] || ''} ${row.account?.name ?? ''} ${row.account?.label ?? ''} ${row.item?.['base-url'] ?? ''}`
           .toLowerCase()
           .includes(search.value.trim().toLowerCase()),
     )
@@ -195,17 +233,13 @@ const rows = computed(() =>
           : a.priority - b.priority) || a.name.localeCompare(b.name),
     ),
 )
-const enabledCount = computed(
-  () => allRows.value.filter((row) => !row.disabled).length,
-)
-const agGroupCount = computed(() =>
-  Object.values(quotas.value).reduce((n, quota) => n + quota.groups.length, 0),
-)
+const agGroupCount = computed(() => accounts.value.reduce((n, account) =>
+  n + (account.provider === 'antigravity' && !account.disabled ? quotas.value[account.name]?.groups.length ?? 0 : 0), 0))
 
 async function load() {
   if (loading.value || disposed || hasDrafts.value) return
   loading.value = true
-  loadErrors.value = []
+  const errors: string[] = []
   const results = await Promise.allSettled([
     listCodexKeeperAccounts(),
     listUpstreamSections(),
@@ -217,32 +251,26 @@ async function load() {
     accounts.value = credentials.value.items
     rules.value = credentials.value.priority_rules
     if (credentials.value.degraded)
-      loadErrors.value.push(
+      errors.push(
         t(
           '凭证列表正在使用本地缓存。',
           'Credentials are using the local cache.',
         ),
       )
   } else
-    loadErrors.value.push(
-      errorText(
-        credentials.reason,
-        '凭证加载失败，请重试',
-        'Failed to load credentials. Retry.',
-      ),
+    errors.push(
+      t('凭证列表未能刷新，请检查连接后重试。', 'Could not refresh credentials. Check the connection and retry.'),
     )
   if (upstreams.status === 'fulfilled') {
     sections.value = upstreams.value.sections
     apiVersion.value = upstreams.value.apiVersion
     revision.value = upstreams.value.revision
   } else
-    loadErrors.value.push(
-      errorText(
-        upstreams.reason,
-        'API Key 上游加载失败，请重试',
-        'Failed to load API Key upstreams. Retry.',
-      ),
+    errors.push(
+      t('API Key 上游列表未能刷新，请检查连接后重试。', 'Could not refresh API connections. Check the connection and retry.'),
     )
+  loadErrors.value = errors
+  if (!errors.length) lastRefresh.value = new Date().toISOString()
   schedulerPhase.value = scheduler.status === 'fulfilled' ? scheduler.value.phase || (scheduler.value.loaded ? 'ready' : 'unknown') : 'unknown'
   schedulerLastPick.value = scheduler.status === 'fulfilled' ? scheduler.value.last_pick_at : ''
   loading.value = false
@@ -260,8 +288,12 @@ async function loadQuota(account: CodexKeeperAccount, force = false) {
   quotaLoading.add(account.name)
   try {
     const quota = await getAntigravityQuota(account.name, force)
-    if (!disposed) quotas.value[account.name] = quota
+    if (!disposed) {
+      quotas.value[account.name] = quota
+      quotaErrors.delete(account.name)
+    }
   } catch (error) {
+    quotaErrors.add(account.name)
     toast.error(
       errorText(error, '额度查询失败，请重试', 'Quota query failed. Retry.'),
     )
@@ -289,11 +321,23 @@ function priorityHint(row: Row) {
       )
     : t('手动设置后固定 · -1 为额度暂停', 'Manual values are retained · -1 means quota pause')
 }
+function codexWindows(account: CodexKeeperAccount) {
+  return (['primary', 'secondary'] as const).map(key => {
+    const usage = account[`${key}_window_usage`]
+    const seconds = account[`${key}_window_seconds`] ?? usage?.window_seconds
+    const used = account[`${key}_used_percent`]
+    const reset = account[`${key}_reset_at`] || usage?.reset_at
+    const label = seconds === 18000 ? t('5 小时', '5 hours') : seconds === 604800 ? t('本周', 'Weekly')
+      : key === 'primary' ? t('主窗口', 'Primary') : t('次窗口', 'Secondary')
+    return { key, label, usage, reset, stale: !!usage?.stale || (!!reset && Date.parse(reset) <= Date.now()),
+      remaining: used == null ? null : Math.max(0, Math.min(100, 100 - used)) }
+  })
+}
 function quotaSummary(row: Row) {
-  if (row.account?.quota_policy?.paused) return { label: row.account.quota_policy.sync_state === 'paused' ? t('额度触发暂停', 'Paused by quota') : t('暂停待同步', 'Pause pending sync'), remaining: row.account.primary_used_percent == null ? null : Math.max(0, Math.min(100, 100 - row.account.primary_used_percent)) }
   if (row.disabled) return { label: t('已禁用', 'Disabled'), remaining: null }
   if (row.provider === 'antigravity') {
     const quota = quotas.value[row.account!.name]
+    if (quotaErrors.has(row.account!.name) || quota?.error) return { label: t('额度查询失败', 'Quota lookup failed'), remaining: null }
     const buckets =
       quota?.groups.flatMap((group) =>
         group.buckets.map((bucket) => ({ group, bucket })),
@@ -305,18 +349,11 @@ function quotaSummary(row: Row) {
     return {
       label: tightest
         ? `${tightest.group.label} · ${tightest.bucket.window}${quota?.stale ? t(' · 已过期', ' · Stale') : ''}`
-        : t('等待额度', 'Awaiting quota'),
+        : quotaLoading.has(row.account!.name) ? t('查询中…', 'Checking…') : t('暂无额度数据', 'Quota not reported'),
       remaining: tightest?.bucket.remaining_percent ?? null,
     }
   }
-  const used = row.account?.primary_used_percent
-  return {
-    label:
-      row.provider === 'codex'
-        ? t('主窗口剩余', 'Primary window remaining')
-        : t('上游未提供额度', 'No quota reported'),
-    remaining: used == null ? null : Math.max(0, 100 - used),
-  }
+  return { label: t('上游未提供额度', 'No quota reported'), remaining: null }
 }
 async function mutate(row: Row, action: 'priority' | 'toggle') {
   if (busy.value) return
@@ -474,12 +511,23 @@ watch(tab, (value, previous) => { if (value === 'all' && previous !== 'all') voi
       </TabsList>
     </Tabs>
     <template v-if="tab === 'all'">
-      <div class="hub-overview" aria-live="polite">
-        <span><strong>{{ allRows.length }}</strong>{{ t('个上游', 'upstreams') }}</span><span><strong>{{ enabledCount }}</strong>{{ t('个已启用', 'enabled') }}</span><span><strong>{{ agGroupCount }}</strong>{{ t('个 Antigravity 分组', 'Antigravity groups') }}</span><span class="scheduler-state"><ShieldCheck class="size-4" />{{
-          schedulerLabel
-        }}</span>
+      <div class="hub-summary">
+        <div class="hub-states" role="group" :aria-label="t('按状态筛选', 'Filter by status')">
+          <button
+            v-for="item in statusOptions" :key="item.key" type="button" :aria-pressed="status === item.key"
+            :data-status="item.key" :disabled="hasDrafts" @click="status = item.key"
+          >
+            <span>{{ item.label }}</span><strong>{{ !lastRefresh && (loading || incomplete) ? (item.count ? `≥${item.count}` : '—') : item.count }}</strong>
+          </button>
+        </div>
+        <div class="hub-overview">
+          <span class="scheduler-state"><ShieldCheck class="size-4" />{{ schedulerLabel }}</span>
+          <span v-if="agGroupCount">{{ t(`已读取 ${agGroupCount} 个 Antigravity 分组`, `${agGroupCount} Antigravity groups loaded`) }}</span>
+          <span v-if="lastRefresh" class="hub-refresh">{{ t('列表上次更新', 'Lists updated') }} {{ formatDateTime(lastRefresh) }}</span>
+        </div>
       </div>
       <div v-if="loadErrors.length" class="hub-error" role="alert">
+        <p>{{ t('列表不完整，统计仅基于已获取的数据，可能包含缓存。', 'Incomplete lists. Counts include only available or cached records.') }}</p>
         <p v-for="error in loadErrors" :key="error">{{ error }}</p>
         <Button variant="outline" size="sm" @click="load">
           {{
@@ -492,6 +540,7 @@ watch(tab, (value, previous) => { if (value === 'all' && previous !== 'all') voi
           <div class="hub-search">
             <Search class="size-4" /><Input
               v-model="search"
+              :disabled="hasDrafts"
               :aria-label="t('搜索上游', 'Search upstreams')"
               :placeholder="
                 t(
@@ -501,13 +550,14 @@ watch(tab, (value, previous) => { if (value === 'all' && previous !== 'all') voi
               "
             />
           </div>
-          <select v-model="provider" :aria-label="t('服务商', 'Provider')">
+          <select v-model="provider" :disabled="hasDrafts" :aria-label="t('服务商', 'Provider')">
             <option value="all">{{ t('全部服务商', 'All providers') }}</option>
             <option v-for="p in providers" :key="p" :value="p">
               {{ providerLabels[p] || p }}
             </option>
           </select><select
             v-model="source"
+            :disabled="hasDrafts"
             :aria-label="t('接入方式', 'Connection type')"
           >
             <option value="all">
@@ -522,6 +572,10 @@ watch(tab, (value, previous) => { if (value === 'all' && previous !== 'all') voi
                 : t('基础优先级从低到高', 'Base priority: low to high')
             }}
           </Button>
+        </div>
+        <div v-if="filtered" class="hub-results" role="status">
+          <span>{{ t(`匹配 ${rows.length} 个上游`, `${rows.length} matches`) }}</span>
+          <Button variant="link" size="sm" :disabled="hasDrafts" @click="clearFilters">{{ t('清除筛选', 'Clear filters') }}</Button>
         </div>
         <Table class="hub-table">
           <TableHeader>
@@ -544,7 +598,7 @@ watch(tab, (value, previous) => { if (value === 'all' && previous !== 'all') voi
             </TableEmpty>
             <TableEmpty v-else-if="!rows.length" :colspan="6">
               {{
-                search || provider !== 'all' || source !== 'all'
+                incomplete ? t('列表不完整，请重试。', 'Incomplete results. Retry loading.') : filtered
                   ? t(
                     '没有匹配的上游，请调整筛选。',
                     'No matching upstreams. Adjust the filters.',
@@ -573,6 +627,9 @@ watch(tab, (value, previous) => { if (value === 'all' && previous !== 'all') voi
                   <strong class="hub-row-name" :title="row.name">{{ row.name }}</strong><span class="hub-row-sub">{{
                     row.account?.name || `${upstreamIdentity(row.item!, row.index!)} · ${row.item?.['base-url'] || 'API Key'}`
                   }}</span>
+                  <div v-if="row.labels.length" class="hub-labels">
+                    <span v-for="label in row.labels" :key="label">{{ label }}</span>
+                  </div>
                 </TableCell><TableCell>
                   <span class="hub-provider">{{
                     providerLabels[row.provider] || row.provider
@@ -580,19 +637,26 @@ watch(tab, (value, previous) => { if (value === 'all' && previous !== 'all') voi
                     row.kind === 'oauth' ? 'OAuth' : 'API Key'
                   }}</span>
                 </TableCell><TableCell>
-                  <div class="hub-quota">
-                    <strong v-if="quotaSummary(row).remaining !== null">{{ quotaSummary(row).remaining }}%</strong><span v-else>—</span><span class="hub-row-sub">{{
-                      quotaSummary(row).label
+                  <div v-if="row.windows.length" class="hub-quota hub-windows">
+                    <div v-for="win in row.windows" :key="win.key">
+                      <div class="hub-window-line"><span>{{ win.label }}</span><strong>{{ win.remaining == null ? '—' : `${Number(win.remaining.toFixed(2))}%` }}</strong></div>
+                      <div v-if="win.remaining != null" class="hub-quota-track"><i :class="{ 'is-low': win.remaining < 30 }" :style="{ width: `${win.remaining}%` }" /></div>
+                      <span class="hub-row-sub">{{ win.stale ? t('数据已过期', 'Stale data') : win.reset ? `${t('重置', 'Resets')} ${formatDateTime(win.reset)}` : win.remaining == null ? t('未获取', 'Not reported') : t('重置时间未知', 'Reset unknown') }}</span>
+                    </div>
+                  </div>
+                  <div v-else class="hub-quota">
+                    <strong v-if="row.summary.remaining !== null">{{ row.summary.remaining }}%</strong><span v-else>—</span><span class="hub-row-sub">{{
+                      row.summary.label
                     }}</span>
                     <div
-                      v-if="quotaSummary(row).remaining !== null"
+                      v-if="row.summary.remaining !== null"
                       class="hub-quota-track"
                     >
                       <i
                         :class="{
-                          'is-low': (quotaSummary(row).remaining ?? 100) < 30,
+                          'is-low': (row.summary.remaining ?? 100) < 30,
                         }"
-                        :style="{ width: `${quotaSummary(row).remaining}%` }"
+                        :style="{ width: `${row.summary.remaining}%` }"
                       />
                     </div>
                   </div>
@@ -757,26 +821,17 @@ watch(tab, (value, previous) => { if (value === 'all' && previous !== 'all') voi
                       <h2>{{ t('额度窗口用量', 'Quota window usage') }}</h2>
                       <div class="codex-window-list">
                         <div
-                          v-for="(usage, i) in [
-                            row.account.primary_window_usage,
-                            row.account.secondary_window_usage,
-                          ]"
-                          :key="i"
-                          class="codex-window"
+                          v-for="win in row.windows" :key="win.key" class="codex-window"
                         >
-                          <strong>{{
-                            i === 0
-                              ? t('主窗口', 'Primary window')
-                              : t('次窗口', 'Secondary window')
-                          }}</strong><template v-if="usage">
-                            <span>{{ usage.records }}
+                          <strong>{{ win.label }}</strong><template v-if="win.usage">
+                            <span>{{ win.usage.records }}
                               {{ t('请求', 'requests') }}</span><span>{{
-                              formatCompact(usage.total_tokens)
+                              formatCompact(win.usage.total_tokens)
                             }}
                               Tokens</span><span>{{
-                              formatUsd(usage.estimated_cost_usd)
+                              formatUsd(win.usage.estimated_cost_usd)
                             }}</span><span>{{ t('重置', 'Resets') }}
-                              {{ formatDateTime(usage.reset_at) }}</span><span v-if="usage.stale">{{
+                              {{ formatDateTime(win.usage.reset_at) }}</span><span v-if="win.usage.stale">{{
                               t('数据需刷新', 'Refresh needed')
                             }}</span>
                           </template><span v-else>{{
@@ -861,25 +916,31 @@ watch(tab, (value, previous) => { if (value === 'all' && previous !== 'all') voi
   gap: 12px;
   flex-wrap: wrap;
 }
-.hub-overview {
-  gap: 14px 36px;
-  font-size: 13px;
-  padding: 8px 2px;
+.hub-summary { display: grid; gap: 12px; }
+.hub-states { display: flex; flex-wrap: wrap; gap: 8px; }
+.hub-states button {
+  flex: 1 1 120px; display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  border: 1px solid var(--cpa-glass-border); background: var(--cpa-glass-slot); border-radius: 14px;
+  padding: 12px 16px; font-size: 13px; font-weight: 550; transition: background-color 150ms;
 }
-.hub-overview > span {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-}
-.hub-overview strong {
-  font-size: 26px;
-  font-weight: 650;
-  letter-spacing: -0.03em;
-  font-variant-numeric: tabular-nums;
-}
-.scheduler-state {
-  margin-inline-start: auto;
-  color: var(--muted-foreground);
+.hub-states button:hover:not(:disabled) { background: var(--cpa-glass-active); }
+.hub-states button[aria-pressed=true] { color: var(--accent-foreground); background: var(--accent); border-color: var(--primary); }
+.hub-states strong { font-size: 22px; font-weight: 650; font-variant-numeric: tabular-nums; }
+.hub-overview, .hub-results { color: var(--muted-foreground); font-size: 12px; gap: 8px 18px; }
+.hub-overview > span, .hub-results { display: flex; align-items: center; gap: 6px; }
+.hub-refresh { margin-inline-start: auto; }
+.hub-results { padding: 4px 18px; justify-content: space-between; }
+.hub-labels { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 7px; max-width: 230px; }
+.hub-labels span { color: var(--cpa-warning); font-size: 12px; padding: 2px 6px; border-radius: 6px; background: color-mix(in srgb, currentColor 9%, transparent); }
+.hub-windows { display: grid; gap: 10px; }
+.hub-window-line { display: flex; justify-content: space-between; gap: 12px; font-size: 13px; }
+.hub-window-line strong { font-variant-numeric: tabular-nums; }
+.hub-windows .hub-quota-track { margin-top: 4px; height: 4px; }
+.hub-windows .hub-row-sub { margin-top: 3px; }
+@container (max-width: 599px) {
+  .hub-states button { flex-basis: 42%; padding: 8px 12px; }
+  .hub-states button:first-child { flex-basis: 100%; }
+  .hub-refresh { margin-inline-start: 0; }
 }
 .hub-filters {
   padding: 18px 20px;
@@ -924,7 +985,7 @@ select {
   min-width: 940px;
 }
 .hub-list :deep(.hub-table td) {
-  padding-block: 20px;
+  padding-block: 14px;
   vertical-align: middle;
 }
 .hub-row-name {
@@ -1046,10 +1107,10 @@ select {
   color: var(--muted-foreground);
 }
 .hub-error {
-  padding: 16px;
-  border: 1px solid var(--destructive);
-  background: var(--card);
-  color: var(--destructive);
+  padding: 14px 18px; border-radius: 14px;
+  border: 1px solid color-mix(in srgb, var(--cpa-warning) 36%, var(--border));
+  background: color-mix(in srgb, var(--cpa-warning-weak) 65%, var(--card));
+  color: var(--foreground);
 }
 .hub-error p {
   margin: 0 0 8px;

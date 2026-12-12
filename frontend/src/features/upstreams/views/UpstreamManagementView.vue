@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import type { Component } from 'vue'
-import { computed, reactive, ref } from 'vue'
+import { computed, nextTick, reactive, ref } from 'vue'
 import { toast } from 'vue-sonner'
 import { useConfirmDialog } from '@/shared/ui/confirm-dialog'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
@@ -362,8 +362,10 @@ function upstreamSearchText(item: UpstreamItem): string {
     .toLowerCase()
 }
 
+const providerStrip = ref<HTMLElement>()
 function selectSection(name: UpstreamSection) {
   activeSection.value = name
+  void nextTick(() => providerStrip.value?.querySelector('[role="tab"][data-state="active"]')?.scrollIntoView({ block: 'nearest', inline: 'nearest' }))
   searchText.value = ''
 }
 
@@ -836,29 +838,31 @@ void loadUpstreams()
 
     <Card class="upstream-workbench gap-0 py-0">
       <CardHeader class="provider-switcher">
-        <Tabs
-          :model-value="activeSection"
-          class="provider-tabs"
-          @update:model-value="handleSectionChange"
-        >
-          <TabsList
-            class="provider-tabs__list"
-            :aria-label="t('提供商', 'Providers')"
+        <div ref="providerStrip" class="min-w-0">
+          <Tabs
+            :model-value="activeSection"
+            class="provider-tabs"
+            @update:model-value="handleSectionChange"
           >
-            <TabsTrigger
-              v-for="definition in sectionDefinitions"
-              :key="definition.name"
-              :value="definition.name"
-              class="provider-tabs__item"
+            <TabsList
+              class="provider-tabs__list"
+              :aria-label="t('提供商', 'Providers')"
             >
-              <component :is="definition.icon" data-icon="inline-start" />
-              <span class="provider-tabs__label">{{ definition.label }}</span>
-              <Badge variant="outline" class="provider-tabs__count tabular-nums">
-                {{ sections[definition.name].length }}
-              </Badge>
-            </TabsTrigger>
-          </TabsList>
-        </Tabs>
+              <TabsTrigger
+                v-for="definition in sectionDefinitions"
+                :key="definition.name"
+                :value="definition.name"
+                class="provider-tabs__item"
+              >
+                <component :is="definition.icon" data-icon="inline-start" />
+                <span class="provider-tabs__label">{{ definition.label }}</span>
+                <Badge variant="outline" class="provider-tabs__count tabular-nums">
+                  {{ sections[definition.name].length }}
+                </Badge>
+              </TabsTrigger>
+            </TabsList>
+          </Tabs>
+        </div>
       </CardHeader>
 
       <CardContent class="min-h-0 p-0">
@@ -1447,6 +1451,8 @@ void loadUpstreams()
   overflow: hidden;
 }
 
+/* The embedded workbench supplies its own toolbar and table gutters. */
+.upstream-workbench :deep([data-slot="card-content"]) { padding-inline: 0; }
 .provider-switcher {
   min-width: 0;
   padding: .75rem;
@@ -1458,19 +1464,22 @@ void loadUpstreams()
   min-width: 0;
   width: 100%;
   overflow-x: auto;
+  overflow-y: hidden;
 }
 
 .provider-tabs__list {
-  display: grid;
-  width: 100%;
-  min-width: 750px;
+  display: flex;
+  flex-wrap: nowrap;
+  width: max-content;
+  max-width: none;
+  min-width: 100%;
   height: 2.5rem;
-  grid-template-columns: repeat(6, minmax(7.5rem, 1fr));
   padding: .25rem;
 }
 
 .provider-tabs__item {
-  min-width: 0;
+  flex: 1 0 auto;
+  min-width: 7.5rem;
   gap: .375rem;
   padding-inline: .625rem;
 }
