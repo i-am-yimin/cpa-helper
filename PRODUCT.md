@@ -24,9 +24,12 @@ Administrators manage CLIProxyAPI upstream connections, OAuth credentials, quota
 
 - A configurable guard checks the 5-hour and weekly remaining-quota windows. If either enabled window is at or below its configured threshold, disable that credential's routing and persist priority `-1`. The guard runs every 30 seconds and applies independently of inspection dry-run mode.
 - Global rules can be enabled with explicitly configured thresholds or switched off. Each credential can inherit global rules, use custom rules or turn its rule off. No threshold percentage was chosen by the user; the new global rule is off on upgrade. A displayed editor value is not evidence of a saved active threshold.
-- A quota pause persists through quota recovery, quota reset and service restart. Disabling a threshold does not automatically resume routing.
-- While the effective rule still triggers, manually raising priority cannot bypass it. Once the rule is safe or off, the administrator must explicitly choose a priority, including `0`, to resume.
-- Separate manual disable remains authoritative: clear manual disable first, then explicitly choose a priority to clear a quota pause. The UI distinguishes a requested pause, confirmed CPA disable and synchronization errors.
+- Quota pauses survive restarts. Inspection restores routing only after fresh observations confirm every relevant window is above threshold. A reset, missing window or failed probe is not evidence of recovery.
+- On recovery, restore the manual priority if present, otherwise the pre-pause priority, then the plan default or zero. Manual disable and invalid credentials remain authoritative. A manual action cannot bypass a triggering rule.
+
+## Account spending limits
+
+Daily and weekly base limits can be enabled independently. A zero limit is exhausted; a null limit is disabled. Both disabled means unlimited usage without consuming credit cards. Account spending limits do not change upstream credential guard thresholds.
 
 ## Constraints
 
