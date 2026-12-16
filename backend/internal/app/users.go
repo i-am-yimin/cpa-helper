@@ -100,6 +100,7 @@ type UserApiKeySummary struct {
 }
 
 type UserSummaryResponse struct {
+	OIDCLink              *oidcLinkReview         `json:"oidc_link,omitempty"`
 	ID                    int                     `json:"id"`
 	Username              string                  `json:"username"`
 	IsAdmin               bool                    `json:"is_admin"`
@@ -162,7 +163,8 @@ func (a *App) handleUsers(w http.ResponseWriter, r *http.Request) error {
 }
 
 func (a *App) handleUserByPath(w http.ResponseWriter, r *http.Request) error {
-	if _, err := a.adminUser(r.Context(), r); err != nil {
+	admin, err := a.adminUser(r.Context(), r)
+	if err != nil {
 		return err
 	}
 	parts := splitPath(r.URL.Path, "/api/users/")
@@ -206,6 +208,9 @@ func (a *App) handleUserByPath(w http.ResponseWriter, r *http.Request) error {
 		default:
 			return methodNotAllowed()
 		}
+	}
+	if len(parts) == 2 && parts[1] == "oidc-link" {
+		return a.approveOIDCLink(w, r, admin.ID, userID)
 	}
 	if len(parts) == 2 && parts[1] == "disable" {
 		if err := requireMethod(r, http.MethodPost); err != nil {
@@ -367,13 +372,19 @@ func (a *App) listUsers(ctx context.Context) ([]UserSummaryResponse, error) {
 			keysByUser[*key.UserID] = append(keysByUser[*key.UserID], key)
 		}
 	}
+	links, err := a.pendingOIDCLinks(ctx)
+	if err != nil {
+		return nil, err
+	}
 	responses := make([]UserSummaryResponse, 0, len(users))
 	for _, user := range users {
 		quota, err := a.userQuotaStatus(ctx, user.ID)
 		if err != nil {
 			return nil, err
 		}
-		responses = append(responses, userSummaryResponse(user, keysByUser[user.ID], usage[user.Username], quota))
+		summary := userSummaryResponse(user, keysByUser[user.ID], usage[user.Username], quota)
+		summary.OIDCLink = links[user.ID]
+		responses = append(responses, summary)
 	}
 	sort.Slice(responses, func(i, j int) bool { return responses[i].ID < responses[j].ID })
 	return responses, nil

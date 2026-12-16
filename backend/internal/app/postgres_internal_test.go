@@ -127,6 +127,7 @@ func TestPostgresApplicationParity(t *testing.T) {
 		{"fast-billing", TestSaveUsageMessageStoresFastTierAndFixedFastCost},
 		{"long-context-billing", TestSaveUsageMessageStoresFixedLongContextCost},
 		{"oidc-cas", TestOIDCSharedCASIdentityAndLogout},
+		{"oidc-link", TestOIDCAdminLink},
 		{"oidc-registration", TestOIDCNewUserCanUseCASAndRetainsDefaultQuotas},
 		{"oidc-security", TestOIDCRejectsInvalidIdentityAndState},
 		{"oidc-settings", TestOIDCSettingsPolicyAndSecretHandling},

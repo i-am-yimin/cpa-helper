@@ -58,6 +58,7 @@ import {
 } from '@lucide/vue'
 
 import {
+  approveOidcLink,
   createUser,
   disableUser,
   enableUser,
@@ -287,6 +288,33 @@ function isUserDisabled(row: UserSummary): boolean {
   return row.disabled_at !== null
 }
 
+const reviewUser = ref<UserSummary | null>(null)
+const linkCode = ref('')
+const verifiedOwner = ref(false)
+const approving = ref(false)
+
+function reviewLink(row: UserSummary | null) {
+  linkCode.value = ''
+  verifiedOwner.value = false
+  reviewUser.value = row
+}
+
+async function approveLink() {
+  const row = reviewUser.value
+  if (!row?.oidc_link || !verifiedOwner.value || approving.value) return
+  approving.value = true
+  try {
+    await approveOidcLink(row.id, row.oidc_link.request_id, linkCode.value.trim())
+    message.success(t('OIDC 已绑定，请用户重新登录', 'OIDC linked. Ask the user to sign in again.'))
+    reviewLink(null)
+    await refresh()
+  } catch (error) {
+    message.error(errorText(error, '绑定失败，请刷新后重试', 'Unable to link. Refresh and try again.'))
+  } finally {
+    approving.value = false
+  }
+}
+
 async function saveUser() {
   const nickname = userNickname.value.trim()
   if (!nickname) {
@@ -459,6 +487,9 @@ onMounted(refresh)
                 <div class="metric-stack overflow-hidden">
                   <span class="metric-primary truncate" :title="userLabel(row)">{{ userLabel(row) }}</span>
                   <span class="metric-muted" :title="row.username">{{ row.username }}</span>
+                  <Button v-if="row.oidc_link" size="sm" variant="outline" class="w-fit" @click="reviewLink(row)">
+                    <ShieldCheck data-icon="inline-start" />{{ t('审核 OIDC 绑定', 'Review OIDC link') }}
+                  </Button>
                 </div>
               </TableCell>
               <TableCell>
@@ -540,6 +571,43 @@ onMounted(refresh)
         @update:page-size="handlePageSizeChange"
       />
     </section>
+
+    <Dialog :open="!!reviewUser" @update:open="open => { if (!open && !approving) reviewLink(null) }">
+      <DialogContent v-if="reviewUser?.oidc_link" class="max-h-[90svh] overflow-y-auto sm:max-w-lg">
+        <form class="flex flex-col gap-5" @submit.prevent="approveLink">
+          <DialogHeader>
+            <DialogTitle>{{ t('审核 OIDC 绑定', 'Review OIDC link') }}</DialogTitle>
+            <DialogDescription>
+              {{ t('绑定后，该身份可以访问原账号的密钥、额度和历史记录。请通过原有联系方式核实账号归属，不能只核对用户名或绑定码。', 'Linking grants access to existing keys, quotas and history. Verify ownership through an established contact, not just a matching name or code.') }}
+            </DialogDescription>
+          </DialogHeader>
+          <dl class="grid gap-1 break-all rounded-md bg-muted p-3 text-sm">
+            <dt class="text-muted-foreground">{{ t('本地账号', 'Local account') }}</dt>
+            <dd class="font-medium">{{ reviewUser.username }} · #{{ reviewUser.id }}</dd>
+            <dt class="mt-2 text-muted-foreground">OIDC Issuer</dt>
+            <dd>{{ reviewUser.oidc_link.issuer }}</dd>
+            <dt class="mt-2 text-muted-foreground">OIDC Subject</dt>
+            <dd class="font-mono">{{ reviewUser.oidc_link.subject }}</dd>
+            <dt class="mt-2 text-muted-foreground">{{ t('申请有效期至', 'Request expires') }}</dt>
+            <dd>{{ formatDateTime(new Date(reviewUser.oidc_link.expires_at * 1000).toISOString()) }}</dd>
+          </dl>
+          <Field>
+            <FieldLabel for="oidc-code">{{ t('用户登录页显示的绑定码', 'Link code shown on the user’s sign-in page') }}</FieldLabel>
+            <Input id="oidc-code" v-model="linkCode" autocomplete="off" required maxlength="16" pattern="[A-Fa-f0-9]{16}" class="font-mono uppercase" />
+          </Field>
+          <label class="flex items-start gap-2">
+            <Checkbox :model-value="verifiedOwner" @update:model-value="value => verifiedOwner = value === true" />
+            {{ t('我已独立核实两个账号属于同一人', 'I independently verified that both accounts belong to the same person') }}
+          </label>
+          <DialogFooter>
+            <Button type="button" variant="outline" :disabled="approving" @click="reviewLink(null)">{{ t('取消', 'Cancel') }}</Button>
+            <Button type="submit" :disabled="approving || !verifiedOwner || !/^[a-fA-F0-9]{16}$/.test(linkCode)">
+              <Spinner v-if="approving" />{{ t('确认绑定', 'Confirm link') }}
+            </Button>
+          </DialogFooter>
+        </form>
+      </DialogContent>
+    </Dialog>
 
     <Dialog v-model:open="editorVisible">
       <DialogContent

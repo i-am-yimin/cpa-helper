@@ -12,6 +12,10 @@ export function listUsers(): Promise<UserSummary[]> {
   return apiClient.get<UserSummary[]>('/users')
 }
 
+export function approveOidcLink(userId: number, requestId: string, code: string): Promise<void> {
+  return apiClient.post<void>(`/users/${userId}/oidc-link`, { request_id: requestId, code })
+}
+
 export function createUser(payload: UserPayload): Promise<UserSummary> {
   return apiClient.post<UserSummary>('/users', payload)
 }

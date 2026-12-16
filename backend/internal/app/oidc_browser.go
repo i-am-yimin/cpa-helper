@@ -42,7 +42,12 @@ func writeOIDCErrorPage(w http.ResponseWriter, r *http.Request, err error) {
 	w.Header().Set("Referrer-Policy", "no-referrer")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.WriteHeader(status)
-	if err := oidcErrorTemplate.Execute(w, message); err != nil {
+	page := struct{ Message, LinkCode string }{Message: message}
+	var pending *oidcLinkPending
+	if errors.As(err, &pending) {
+		page.LinkCode = pending.code
+	}
+	if err := oidcErrorTemplate.Execute(w, page); err != nil {
 		log.Printf("render OIDC error page: %v", err)
 	}
 }

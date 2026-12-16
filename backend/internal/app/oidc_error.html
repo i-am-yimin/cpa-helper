@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta http-equiv="refresh" content="3;url=/login?skipsso=true">
+  {{if not .LinkCode}}<meta http-equiv="refresh" content="3;url=/login?skipsso=true">{{end}}
   <title>登录提示</title>
   <style>
     :root { color-scheme: light dark; font-family: system-ui, sans-serif; }
@@ -19,9 +19,15 @@
 <body>
   <main aria-labelledby="title">
     <h1 id="title">登录提示</h1>
-    <p role="alert">{{.}}</p>
+    <p role="alert">{{.Message}}</p>
+    {{if .LinkCode}}
+    <p>绑定码：<strong>{{.LinkCode}}</strong></p>
+    <p class="hint">请在 10 分钟内通过已核实的联系方式将绑定码交给管理员。仅限本人账号，请勿公开。重新申请会使旧码失效。</p>
+    <a href="/oidc/login">管理员确认后重新登录</a>
+    {{else}}
     <p class="hint">3 秒后自动跳转到登录页面</p>
     <a href="/login?skipsso=true">立即前往登录</a>
+    {{end}}
   </main>
 </body>
 </html>

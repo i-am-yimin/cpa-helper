@@ -25,10 +25,22 @@ func (a *App) resolveOIDCUser(ctx context.Context, cfg AppConfig, subject string
 	var id int
 	err = tx.QueryRowContext(ctx, "SELECT user_id FROM oidc_identities WHERE issuer = ? AND subject = ?", cfg.OIDC.Issuer, subject).Scan(&id)
 	if errors.Is(err, sql.ErrNoRows) {
-		var casBound bool
-		err = tx.QueryRowContext(ctx, "SELECT id, cas_bound FROM users WHERE username = ?", profile.Username).Scan(&id, &casBound)
-		if err == nil && !casBound {
-			return AuthUser{}, conflictError("同名账号尚未绑定 CAS，请先通过 CAS 登录后再使用 OIDC")
+		var casBound, admin, linked bool
+		var disabledAt sql.NullString
+		err = tx.QueryRowContext(ctx, `SELECT id, cas_bound, is_admin, disabled_at,
+			EXISTS(SELECT 1 FROM oidc_identities WHERE user_id = users.id)
+			FROM users WHERE username = ?`, profile.Username).Scan(&id, &casBound, &admin, &disabledAt, &linked)
+		if err == nil {
+			switch {
+			case disabledAt.Valid:
+				return AuthUser{}, authenticationError("账号已禁用")
+			case linked:
+				return AuthUser{}, conflictError("该用户已绑定其他 OIDC 身份，不能自动合并")
+			case !casBound && admin:
+				return AuthUser{}, conflictError("管理员账号不支持在线关联，请联系系统维护人员")
+			case !casBound:
+				return AuthUser{}, requestOIDCLink(ctx, tx, cfg.OIDC, id, profile.Username, subject)
+			}
 		}
 		if errors.Is(err, sql.ErrNoRows) {
 			if !cfg.OIDC.AutoCreateUsers {
@@ -52,13 +64,6 @@ func (a *App) resolveOIDCUser(ctx context.Context, cfg AppConfig, subject string
 			id = int(userID)
 		} else if err != nil {
 			return AuthUser{}, err
-		}
-		var alreadyBound bool
-		if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM oidc_identities WHERE user_id = ?)", id).Scan(&alreadyBound); err != nil {
-			return AuthUser{}, err
-		}
-		if alreadyBound {
-			return AuthUser{}, conflictError("该用户已绑定其他 OIDC 身份，不能自动合并")
 		}
 		if _, err := tx.ExecContext(ctx, "INSERT INTO oidc_identities (issuer, subject, user_id) VALUES (?, ?, ?)", cfg.OIDC.Issuer, subject, id); err != nil {
 			return AuthUser{}, err

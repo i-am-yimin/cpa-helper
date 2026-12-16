@@ -890,6 +890,12 @@ export interface AvailableModelsResponse {
 }
 
 export interface UserSummary {
+  oidc_link?: {
+    request_id: string
+    issuer: string
+    subject: string
+    expires_at: number
+  }
   id: number
   username: string
   is_admin: boolean

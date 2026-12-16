@@ -226,6 +226,7 @@ func requireSchemaShape(ctx context.Context, db *database.DB) error {
 		{"app_settings", "oidc_settings"},
 		{"app_settings", "sso_default_login"},
 		{"oidc_identities", "subject"},
+		{"oidc_link_requests", "request_id"},
 		{"oidc_flows", "state_hash"},
 		{"oidc_sessions", "id_token"},
 		{"app_settings", "new_user_quota_unlimited"},

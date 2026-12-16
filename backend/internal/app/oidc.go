@@ -127,6 +127,9 @@ func (a *App) newOIDCFlow(ctx context.Context, kind, configHash, returnTo string
 	if _, err = a.db.ExecContext(ctx, "DELETE FROM oidc_flows WHERE expires_at <= ?", time.Now().Unix()); err != nil {
 		return flow, err
 	}
+	if _, err = a.db.ExecContext(ctx, "DELETE FROM oidc_link_requests WHERE expires_at <= ?", time.Now().Unix()); err != nil {
+		return flow, err
+	}
 	_, err = a.db.ExecContext(ctx, `INSERT INTO oidc_flows
 		(state_hash, browser_hash, kind, nonce, verifier, config_hash, return_to, expires_at)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,

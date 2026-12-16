@@ -368,7 +368,13 @@ func TestOIDCRejectsInvalidIdentityAndState(t *testing.T) {
 			if rec.Code != want {
 				t.Fatalf("invalid %s accepted: %d %s", mode, rec.Code, rec.Body.String())
 			}
-			assertOIDCErrorPage(t, rec, "")
+			if mode == "local-collision" {
+				if !strings.Contains(rec.Body.String(), "绑定码：") || strings.Contains(rec.Body.String(), `http-equiv="refresh"`) {
+					t.Fatal("missing persistent account linking instructions")
+				}
+			} else {
+				assertOIDCErrorPage(t, rec, "")
+			}
 			for _, cookie := range rec.Result().Cookies() {
 				if cookie.Name == security.SessionCookieName() && cookie.MaxAge > 0 {
 					t.Fatal("invalid callback created session")

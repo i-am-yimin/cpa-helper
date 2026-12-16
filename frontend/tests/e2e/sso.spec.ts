@@ -247,3 +247,45 @@ test('CAS automatic redirect still works without flashing the local login form',
   await expect(page.getByRole('heading', { name: 'CAS redirect target' })).toBeVisible()
   await expect(page.getByLabel('账号', { exact: true })).toHaveCount(0)
 })
+
+test('OIDC linking requires admin review and retains the original local account', async ({ page, browser, baseURL }) => {
+  await admin(page)
+  const original = await (await page.request.get('/api/settings')).json()
+  const username = 'oidc-link-' + Date.now()
+  const identityProvider = await provider(username)
+  const member = await browser.newPage({ baseURL })
+  try {
+    const created = await page.request.post('/api/users', { data: { username, nickname: 'Local member', password: randomUUID(), is_admin: false } })
+    expect(created.ok()).toBeTruthy()
+    const local = await created.json()
+    expect((await page.request.put('/api/settings', { data: {
+      cas_enabled: false, sso_default_login: 'oidc', oidc_enabled: true, oidc_issuer: identityProvider.origin,
+      oidc_client_id: 'helper-e2e', oidc_client_secret: 'fake-secret', oidc_public_url: baseURL,
+      oidc_username_claim: 'preferred_username', oidc_auto_create_users: true,
+    } })).ok()).toBeTruthy()
+    await identityProvider.establishSession(member)
+    expect((await member.goto('/oidc/login'))?.status()).toBe(409)
+    const code = await member.locator('main strong').innerText()
+    expect(code).toMatch(/^[A-F0-9]{16}$/)
+    expect((await member.request.get('/api/auth/me')).status()).toBe(401)
+    await page.goto('/admin/users')
+    await page.getByRole('row').filter({ hasText: username }).getByRole('button', { name: '审核 OIDC 绑定' }).click()
+    const dialog = page.getByRole('dialog')
+    await expect(dialog.getByText('member-subject')).toBeVisible()
+    await dialog.getByLabel('用户登录页显示的绑定码').fill(code)
+    const submit = dialog.getByRole('button', { name: '确认绑定' })
+    await expect(submit).toBeDisabled()
+    await dialog.getByRole('checkbox').click()
+    await submit.click()
+    await expect(dialog).not.toBeVisible()
+    await member.getByRole('link', { name: '管理员确认后重新登录' }).click()
+    await expect(member).toHaveURL(url => url.pathname === '/account/usage')
+    expect(await (await member.request.get('/api/auth/me')).json()).toMatchObject({ id: local.id, username, oidc_bound: true, cas_bound: false, is_admin: false })
+  } finally {
+    await member.close()
+    await page.request.put('/api/settings', { data: {
+      ...original, sso_default_login: original.sso_default_login || '', oidc_enabled: false, oidc_client_secret: '',
+    } })
+    await identityProvider.close()
+  }
+})
