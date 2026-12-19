@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { CircleCheck, Cpu, Download, RefreshCw, Route, Server, UserRound } from '@lucide/vue'
+import { CircleCheck, Cpu, Database, Download, RefreshCw, Route, Server, UserRound } from '@lucide/vue'
 import { toast } from 'vue-sonner'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
@@ -17,6 +17,7 @@ import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { exportUsageBilling, getUsageBilling, getUsageOptions } from '@/features/usage/api/usageApi'
 import { useI18n } from '@/shared/i18n'
 import type { UsageBillingItem, UsageBillingResponse, UsageFilters, UsageOptionsResponse } from '@/shared/types/api'
+import ExchangeRateNote from '@/shared/ui/ExchangeRateNote.vue'
 import DateTimeRangePicker from '@/shared/ui/DateTimeRangePicker.vue'
 import FilterCombobox from '@/shared/ui/FilterCombobox.vue'
 import TablePaginationFooter from '@/shared/ui/TablePaginationFooter.vue'
@@ -101,6 +102,8 @@ const fields = computed(() => [
     options: (options.value?.providers ?? []).map(value => ({ value, label: value })) },
   { key: 'model', label: t('模型', 'Model'), icon: Cpu, value: queryValue('model'),
     options: (options.value?.models ?? []).map(value => ({ value, label: value })) },
+  { key: 'source_key', label: t('来源', 'Source'), icon: Database, value: queryValue('source_key'),
+    options: (options.value?.sources ?? []).map(item => ({ value: item.key, label: item.label })) },
   { key: 'endpoint', label: t('接口', 'Endpoint'), icon: Route, value: queryValue('endpoint'),
     options: (options.value?.endpoints ?? []).map(value => ({ value, label: value })) },
   { key: 'failed', label: t('结果', 'Result'), icon: CircleCheck, value: queryValue('failed'),
@@ -122,6 +125,7 @@ async function refresh(silent = false) {
       scope: 'admin', start: formatLocalDateTimeParam(range[0]), end: formatLocalDateTimeParam(range[1]),
       user_id: queryValue('user_id') === null ? undefined : Number(queryValue('user_id')),
       provider: queryValue('provider') ?? undefined, model: queryValue('model') ?? undefined,
+      source_key: queryValue('source_key') ?? undefined,
       endpoint: queryValue('endpoint') ?? undefined,
       failed: queryValue('failed') === null ? undefined : queryValue('failed') === 'true',
     }
@@ -152,7 +156,9 @@ async function refresh(silent = false) {
 const rows = computed(() => response.value?.items.slice((page.value - 1) * pageSize.value, page.value * pageSize.value) ?? [])
 const metrics = computed(() => [
   { label: t('费用合计', 'Total cost'), value: formatUsd(response.value?.summary.cost_usd ?? 0) },
-  { label: t('用户数', 'Users'), value: formatInteger(response.value?.items.length ?? 0) },
+  { label: t('活跃用户 / 已选用户', 'Active / selected users'), value: response.value
+    ? [response.value.items.filter(item => item.user_id !== null && item.records > 0).length,
+      response.value.items.filter(item => item.user_id !== null).length].map(formatInteger).join(' / ') : '—' },
   { label: t('请求数', 'Requests'), value: formatInteger(response.value?.summary.records ?? 0) },
   { label: t('总 Token', 'Total tokens'), value: formatCompact(response.value?.summary.total_tokens ?? 0) },
 ])
@@ -235,6 +241,7 @@ onBeforeUnmount(() => { sequence++; window.clearInterval(timer) })
       </CardContent>
     </Card>
 
+    <ExchangeRateNote />
     <Alert v-if="error" variant="destructive" class="border-border"><AlertTitle>{{ t('加载失败', 'Loading failed') }}</AlertTitle><AlertDescription>{{ error }}</AlertDescription></Alert>
     <Alert v-if="optionsError" class="border-border"><AlertTitle>{{ t('筛选选项加载失败', 'Failed to load filter options') }}</AlertTitle><AlertDescription>{{ optionsError }}</AlertDescription></Alert>
     <div class="grid grid-cols-2 gap-4 xl:grid-cols-4">
@@ -251,7 +258,9 @@ onBeforeUnmount(() => { sequence++; window.clearInterval(timer) })
     <Card class="min-w-0">
       <CardHeader class="flex flex-row flex-wrap items-center justify-between gap-3">
         <CardTitle>{{ t('用户费用', 'Costs by user') }}</CardTitle>
-        <span v-if="response" class="text-sm text-muted-foreground">{{ t(`有用量用户 ${response.active_users} 位`, `${response.active_users} users with usage`) }}</span>
+        <span v-if="response?.items.some(item => item.user_id === null)" class="text-sm text-muted-foreground">
+          {{ t('未绑定记录计入费用，不计入用户数', 'Unlinked records count toward cost only') }}
+        </span>
       </CardHeader>
       <CardContent class="min-w-0">
         <div class="billing-table overflow-hidden rounded-lg border border-border">
@@ -273,7 +282,7 @@ onBeforeUnmount(() => { sequence++; window.clearInterval(timer) })
               </template>
               <TableRow v-for="item in rows" :key="item.username" data-billing-row>
                 <TableCell>
-                  <div class="flex flex-col gap-1">
+                  <div class="flex max-w-64 flex-col gap-1 whitespace-normal [overflow-wrap:anywhere]">
                     <span>{{ item.label || t('未绑定用户', 'Unattributed user') }}</span>
                     <span v-if="item.label && item.label !== item.username" class="text-xs text-muted-foreground">{{ item.username }}</span>
                     <Badge v-if="item.user_id === null" variant="outline">{{ t('未绑定', 'Unlinked') }}</Badge>
@@ -299,10 +308,8 @@ onBeforeUnmount(() => { sequence++; window.clearInterval(timer) })
 <style scoped>
 .billing-page { gap: 16px; }
 .billing-time-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(460px, 520px); gap: 10px; align-items: center; }
-.billing-filter-row { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 8px; }
+.billing-filter-row { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 8px; }
 .billing-time-row > *, .billing-filter-row > * { min-width: 0; }
-.billing-table :deep([data-slot="table-container"]) { max-height: 52vh; overflow: auto; }
-.billing-table :deep([data-slot="table-header"]) { position: sticky; top: 0; z-index: 1; background: var(--background); }
-@media (max-width: 1200px) { .billing-time-row { grid-template-columns: minmax(0, 1fr); } }
+@media (max-width: 1200px) { .billing-filter-row { grid-template-columns: repeat(3, minmax(0, 1fr)); } .billing-time-row { grid-template-columns: minmax(0, 1fr); } }
 @media (max-width: 760px) { .billing-filter-row { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 </style>

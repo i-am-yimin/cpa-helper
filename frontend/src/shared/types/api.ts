@@ -339,6 +339,7 @@ export interface AntigravityQuotaSnapshot {
 }
 
 export interface CodexKeeperAccount {
+  disabled_source?: 'quota' | 'automatic' | 'manual' | ''
   quota_policy?: CodexQuotaPolicy
   name: string
   provider: string
@@ -456,7 +457,13 @@ export interface CodexKeeperOAuthStatusResponse {
   error?: string
 }
 
+export interface KeeperWindowUsageStatus {
+  pending: boolean
+  updated_at: string | null
+}
+
 export interface CodexKeeperAccountsResponse {
+  window_usage_status?: KeeperWindowUsageStatus
   items: CodexKeeperAccount[]
   priority_rules: CodexKeeperPriorityRule[]
   degraded?: boolean

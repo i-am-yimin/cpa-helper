@@ -1,4 +1,8 @@
+import { displayCurrency, exchangeRate } from '@/shared/composables/useExchangeRate'
 import { currentLanguage } from '@/shared/i18n'
+import { BEIJING_OFFSET, BEIJING_OFFSET_MS } from './beijingTime'
+
+export { BEIJING_TIME_ZONE, beijingDayRange } from './beijingTime'
 
 export function formatInteger(value: number): string {
   return new Intl.NumberFormat(currentLanguage.value === 'zh' ? 'zh-CN' : 'en-US', {
@@ -14,18 +18,24 @@ export function formatCompact(value: number): string {
   }).format(value)
 }
 
-export function formatUsd(value: number | null | undefined): string {
-  const normalized = typeof value === 'number' && Number.isFinite(value) ? value : 0
-  return new Intl.NumberFormat('en-US', {
-    style: 'currency',
-    currency: 'USD',
-    maximumFractionDigits: normalized < 1 ? 6 : 2,
-  }).format(normalized)
+const currencyAmountFormat = new Intl.NumberFormat('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 6 })
+const largeAmountFormat = new Intl.NumberFormat('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+
+function currencyAmount(value: number, symbol: '$' | '¥'): string {
+  const abs = Math.abs(value)
+  const amount = (abs < 1 ? currencyAmountFormat : largeAmountFormat).format(abs)
+  if (value !== 0 && amount === '0.00') return `${value < 0 ? '>-' : '<'}${symbol}0.000001`
+  return `${value < 0 ? '-' : ''}${symbol}${amount}`
 }
 
-export const BEIJING_TIME_ZONE = 'Asia/Shanghai'
-const BEIJING_OFFSET = '+08:00'
-const BEIJING_OFFSET_MS = 8 * 60 * 60 * 1000
+// Inputs are always USD. Conversion happens only at display time.
+export function formatUsd(value: number | null | undefined): string {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return '-'
+  const rate = displayCurrency.value === 'CNY' ? exchangeRate.value?.usd_cny : null
+  if (!rate) return currencyAmount(value, '$')
+  const cny = value * rate
+  return Number.isFinite(cny) ? currencyAmount(cny, '¥') : '-'
+}
 
 type DateTimeValue = string | number | Date | null | undefined
 
@@ -64,16 +74,6 @@ export function formatDateTime(
   const beijing = new Date(date.getTime() + BEIJING_OFFSET_MS)
   const pad = (part: number) => String(part).padStart(2, '0')
   return `${beijing.getUTCFullYear()}-${pad(beijing.getUTCMonth() + 1)}-${pad(beijing.getUTCDate())} ${pad(beijing.getUTCHours())}:${pad(beijing.getUTCMinutes())}:${pad(beijing.getUTCSeconds())}`
-}
-
-export function beijingDayRange(dayOffset = 0, now = Date.now()): [number, number] {
-  const beijing = new Date(now + BEIJING_OFFSET_MS)
-  const start = Date.UTC(
-    beijing.getUTCFullYear(),
-    beijing.getUTCMonth(),
-    beijing.getUTCDate() + dayOffset,
-  ) - BEIJING_OFFSET_MS
-  return [start, start + 24 * 60 * 60 * 1000]
 }
 
 export function formatRelativeTime(value: string | null, now = Date.now()): string {

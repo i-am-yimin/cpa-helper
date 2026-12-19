@@ -1,4 +1,7 @@
 <script setup lang="ts">
+import { disabledLabel } from '@/features/codex-keeper/credentialStatus'
+import KeeperWindowStatus from '@/features/codex-keeper/components/KeeperWindowStatus.vue'
+import type { KeeperWindowUsageStatus } from '@/shared/types/api'
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { toast } from 'vue-sonner'
 import { Alert, AlertDescription } from '@/components/ui/alert'
@@ -232,6 +235,7 @@ const isBulkOperationRunning = computed(
 const actingActions = ref<Set<string>>(new Set())
 const accounts = ref<CodexKeeperAccount[]>([])
 const accountListDegraded = ref(false)
+const windowStatus = ref<KeeperWindowUsageStatus>()
 const resetCreditFeedback = ref<Record<string, ResetCreditFeedback>>({})
 const priorityRules = ref<CodexKeeperPriorityRule[]>([])
 const keeperStatus = ref<CodexKeeperStatus | null>(null)
@@ -1183,10 +1187,13 @@ function quotaWindowUsageTags(item: QuotaWindowItem): QuotaUsageTag[] {
     return [{ label: t('状态', 'Status'), value: t('需刷新', 'Needs refresh'), tone: 'stale' }]
   }
   const usage = item.usage
+  if (!usage) {
+    return [{ label: t('状态', 'Status'), value: windowStatus.value?.pending ? t('汇总中', 'Updating') : t('暂无数据', 'Unavailable'), tone: 'stale' }]
+  }
   return [
-    { label: t('请求', 'Requests'), value: formatInteger(usage?.records ?? 0) },
-    { label: 'Tokens', value: formatCompact(usage?.total_tokens ?? 0) },
-    { label: t('费用', 'Cost'), value: formatUsd(usage?.estimated_cost_usd ?? 0) },
+    { label: t('请求', 'Requests'), value: formatInteger(usage.records) },
+    { label: 'Tokens', value: formatCompact(usage.total_tokens) },
+    { label: t('费用', 'Cost'), value: formatUsd(usage.estimated_cost_usd) },
   ]
 }
 
@@ -1196,6 +1203,7 @@ function quotaWindowUsageTitle(item: QuotaWindowItem): string {
     return t(`${item.label} 额度数据需刷新`, `${item.label} quota data needs refresh`)
   }
   if (!usage) {
+    if (windowStatus.value?.pending) return t('窗口用量正在更新', 'Updating window usage')
     return t(`${item.label} 本窗口暂无用量`, `${item.label} has no usage in this window`)
   }
   const unpriced =
@@ -1213,10 +1221,10 @@ function quotaWindowUsageTone(item: QuotaWindowItem): string {
 }
 
 function quotaWindowProjectedCost(item: QuotaWindowItem): number | null {
-  if (!item.resetAt || item.usage?.stale === true || item.usedPercent <= 0) {
+  if (!item.resetAt || !item.usage || item.usage.stale || item.usedPercent <= 0) {
     return null
   }
-  const cost = item.usage?.estimated_cost_usd ?? 0
+  const cost = item.usage.estimated_cost_usd
   if (!Number.isFinite(cost) || cost < 0) {
     return null
   }
@@ -1224,6 +1232,7 @@ function quotaWindowProjectedCost(item: QuotaWindowItem): number | null {
 }
 
 function quotaWindowPredictionTitle(item: QuotaWindowItem): string {
+  if (!item.usage) return quotaWindowUsageTitle(item)
   if (!item.resetAt || item.usage?.stale === true) {
     return t(`${item.label} 窗口预测需刷新额度数据`, `${item.label} projection needs refreshed quota data`)
   }
@@ -1231,7 +1240,7 @@ function quotaWindowPredictionTitle(item: QuotaWindowItem): string {
   if (projectedCost === null) {
     return t(`${item.label} 已用配额为 0%，暂无窗口预测`, `${item.label} usage is 0%; no projection yet`)
   }
-  const currentCost = item.usage?.estimated_cost_usd ?? 0
+  const currentCost = item.usage.estimated_cost_usd
   return t(
     `${item.label} 窗口预测：${formatUsd(currentCost)} ÷ ${item.usedPercent}% = ${formatUsd(projectedCost)}`,
     `${item.label} projection: ${formatUsd(currentCost)} ÷ ${item.usedPercent}% = ${formatUsd(projectedCost)}`,
@@ -1258,8 +1267,6 @@ function accountStatusTags(account: CodexKeeperAccount) {
   const unavailableStatuses = new Set(['error', 'failed', 'unavailable'])
   const issueTag = isTransientCredentialWarning(account)
     ? { label: t('状态警告', 'Status Warning'), tone: 'is-warning' }
-    : account.last_status_code === 401
-    ? { label: t('401报错', '401 Error'), tone: 'is-danger' }
     : isQuotaExhaustedAccount(account)
       ? { label: t('额度耗尽', 'Quota Exhausted'), tone: 'is-purple' }
       : account.unavailable || (remoteStatus !== undefined && unavailableStatuses.has(remoteStatus))
@@ -1272,12 +1279,15 @@ function accountStatusTags(account: CodexKeeperAccount) {
 
   return [
     {
-      label: account.disabled ? t('已禁用', 'Disabled') : t('启用中', 'Enabled'),
+      label: account.disabled ? disabledLabel(account, t) : t('启用中', 'Enabled'),
       tone: account.disabled ? 'is-warning' : 'is-success',
     },
     account.runtime_only
       ? { label: t('运行时', 'Runtime'), tone: 'is-type' }
       : null,
+    account.last_status_code === 401 ? { label: t('401报错', '401 Error'), tone: 'is-danger' } : null,
+    account.disabled && account.quota_policy?.manual_disabled && account.quota_policy.paused
+      ? { label: t('额度暂停', 'Quota paused'), tone: 'is-warning' } : null,
     issueTag,
   ].filter((item): item is { label: string; tone: string } => item !== null)
 }
@@ -1322,6 +1332,7 @@ async function loadAccounts() {
       }
     }
     accounts.value = accountsResponse.items
+    windowStatus.value = accountsResponse.window_usage_status
     accountListDegraded.value = accountsResponse.degraded === true
     if (selectedAccount.value) {
       selectedAccount.value = accountsResponse.items.find((account) => account.name === selectedAccount.value?.name) ?? null
@@ -1611,6 +1622,7 @@ async function reloadAccounts() {
       getCodexKeeperStatus(),
     ])
     accounts.value = accountsResponse.items
+    windowStatus.value = accountsResponse.window_usage_status
     accountListDegraded.value = accountsResponse.degraded === true
     priorityRules.value = accountsResponse.priority_rules
     keeperStatus.value = nextStatus
@@ -2675,6 +2687,7 @@ onBeforeUnmount(() => {
       </div>
     </div>
 
+    <KeeperWindowStatus :status="windowStatus" />
     <Alert v-if="accountListDegraded" variant="destructive">
       <ShieldAlert />
       <AlertDescription>
@@ -3114,7 +3127,7 @@ onBeforeUnmount(() => {
             <div v-if="selectedAccount.account" class="detail-row"><dt>{{ t('账户', 'Account') }}</dt><dd>{{ selectedAccount.account }}</dd></div>
             <div v-if="selectedAccount.project_id" class="detail-row"><dt>{{ t('项目 ID', 'Project ID') }}</dt><dd>{{ selectedAccount.project_id }}</dd></div>
             <div v-if="selectedAccount.auth_index" class="detail-row"><dt>{{ t('认证索引', 'Auth Index') }}</dt><dd>{{ selectedAccount.auth_index }}</dd></div>
-            <div class="detail-row"><dt>{{ t('启用状态', 'Enabled Status') }}</dt><dd>{{ selectedAccount.disabled ? t('已禁用', 'Disabled') : t('启用中', 'Enabled') }}</dd></div>
+            <div class="detail-row"><dt>{{ t('启用状态', 'Enabled Status') }}</dt><dd>{{ accountStatusTags(selectedAccount).map(tag => tag.label).join(' / ') }}</dd></div>
             <div class="detail-row"><dt>{{ t('运行状态', 'Runtime Status') }}</dt><dd>{{ selectedAccount.status ?? '-' }}</dd></div>
             <div v-if="selectedAccount.success !== null" class="detail-row"><dt>{{ t('成功请求', 'Successful Requests') }}</dt><dd>{{ formatInteger(selectedAccount.success) }}</dd></div>
             <div v-if="selectedAccount.failed !== null" class="detail-row"><dt>{{ t('失败请求', 'Failed Requests') }}</dt><dd>{{ formatInteger(selectedAccount.failed) }}</dd></div>

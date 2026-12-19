@@ -53,12 +53,15 @@ import {
 } from '@lucide/vue'
 
 import { getMe, isAuthUser, logout } from '@/features/auth/api/authApi'
+import { usageFilterNavigationQuery } from '@/features/usage/utils/filterNavigation'
 import { useCurrentUser } from '@/features/auth/state/currentUser'
 import { brandName, brandSubtitle } from '@/app/state/branding'
 import { isUnauthorizedApiError } from '@/shared/api/apiClient'
+import { useExchangeRateSync } from '@/shared/composables/useExchangeRate'
 import { useThemePreference } from '@/shared/composables/useThemePreference'
 import { useI18n } from '@/shared/i18n'
 import { logoUrl } from '@/shared/utils/assets'
+import CurrencyToggle from './CurrencyToggle.vue'
 import RouteContentSkeleton from './RouteContentSkeleton.vue'
 
 const route = useRoute()
@@ -91,6 +94,7 @@ function updateNavigationSelection() {
 
 const isRouteTransitioning = ref(false)
 const { currentUser, setCurrentUser } = useCurrentUser()
+useExchangeRateSync(() => currentUser.value?.id)
 const hasLoadedUser = ref(currentUser.value !== null)
 const { isDark, preference, setThemePreference } = useThemePreference()
 const { language, t, toggleLanguage } = useI18n()
@@ -226,13 +230,7 @@ const isMenuNavigationPending = computed(() => navigationTarget.value !== null)
 const isAwaitingRouteCommit = computed(
   () => navigationTarget.value !== null && route.path !== navigationTarget.value,
 )
-const recordsRoutePaths = ['/admin/records', '/account/records'] as const
-const isRecordsScrollMode = computed(
-  () =>
-    recordsRoutePaths.some((path) => route.path === path) ||
-    (navigationTarget.value !== null &&
-      recordsRoutePaths.some((path) => navigationTarget.value === path)),
-)
+
 
 function finishNavigationFeedback(target: string) {
   if (navigationFeedbackTimer !== undefined) {
@@ -267,15 +265,16 @@ async function handleMenuUpdate(key: string) {
   if (key === route.path) {
     return
   }
+  const destination = { path: key, query: usageFilterNavigationQuery(route.path, key, route.query) }
   navigationTarget.value = key
   await nextTick()
   try {
-    const result = await router.push(key)
+    const result = await router.push(destination)
     if (
       isNavigationFailure(result, NavigationFailureType.cancelled) &&
       route.path !== key
     ) {
-      await router.push(key)
+      await router.push(destination)
     }
   } finally {
     finishNavigationFeedback(key)
@@ -437,6 +436,7 @@ const themeAriaLabel = computed(() => t('切换主题', 'Switch theme'))
           </div>
         </div>
         <div class="header-actions">
+          <CurrencyToggle />
           <Button variant="ghost" size="icon" :aria-label="languageAriaLabel" @click="toggleLanguage">
             <Languages />
             <span class="sr-only">{{ languageLabel }}</span>
@@ -452,7 +452,6 @@ const themeAriaLabel = computed(() => t('切换主题', 'Switch theme'))
         :class="{
           'is-route-pending': isMenuNavigationPending,
           'is-route-transitioning': isRouteTransitioning,
-          'is-records-scroll-mode': isRecordsScrollMode,
         }"
       >
         <div v-if="isMenuNavigationPending" class="route-progress" aria-hidden="true" />
@@ -538,8 +537,6 @@ const themeAriaLabel = computed(() => t('切换主题', 'Switch theme'))
 .content-scroll::-webkit-scrollbar-track, .content-scroll::-webkit-scrollbar-corner { background: transparent; }
 .content-scroll::-webkit-scrollbar-thumb { min-height: 48px; border: 4px solid transparent; border-radius: 999px; background: var(--content-scrollbar-thumb); background-clip: content-box; }
 .content.is-route-pending .content-scroll, .content.is-route-transitioning .content-scroll { overflow: hidden; }
-.content.is-records-scroll-mode .content-scroll { scrollbar-width: none; }
-.content.is-records-scroll-mode .content-scroll::-webkit-scrollbar { display: none; }
 .route-progress { position: absolute; z-index: 3; top: 64px; right: 0; left: 0; height: 2px; overflow: hidden; background: var(--accent); pointer-events: none; }
 .route-progress::before { display: block; width: 38%; height: 100%; border-radius: 999px; background: var(--primary); animation: route-progress-slide 900ms ease-in-out infinite; content: ''; }
 .route-fade-enter-active { transition: opacity 250ms var(--cpa-ease-out), transform 250ms var(--cpa-ease-out); }

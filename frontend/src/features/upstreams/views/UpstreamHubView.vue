@@ -1,4 +1,7 @@
 <script setup lang="ts">
+import { disabledLabel } from '@/features/codex-keeper/credentialStatus'
+import KeeperWindowStatus from '@/features/codex-keeper/components/KeeperWindowStatus.vue'
+import type { KeeperWindowUsageStatus } from '@/shared/types/api'
 import {
   computed,
   defineAsyncComponent,
@@ -178,6 +181,7 @@ const allRows = computed<Row[]>(() => [
 type StatusKey = 'all' | 'enabled' | 'paused' | 'error' | 'disabled'
 const status = ref<StatusKey>('all')
 const lastRefresh = ref('')
+const windowStatus = ref<KeeperWindowUsageStatus>()
 const quotaErrors = reactive(new Set<string>())
 const incomplete = computed(() => loadErrors.value.length > 0)
 const filtered = computed(() => !!search.value || provider.value !== 'all' || source.value !== 'all' || status.value !== 'all')
@@ -189,17 +193,18 @@ function describeRow(row: Row) {
   const account = row.account
   const policy = account?.quota_policy
   const snapshot = account && row.provider === 'antigravity' ? quotas.value[account.name] : undefined
-  const paused = !!policy?.paused
-  const disabled = !!policy?.manual_disabled || (row.disabled && !paused && !policy?.credential_blocked)
+  const paused = !!policy?.paused || account?.disabled_source === 'quota'
+  const disabled = row.disabled && (!paused || !!policy?.manual_disabled || account?.disabled_source === 'manual')
   const issues: string[] = []
+  if (account?.last_status_code === 401) issues.push(t('401报错', '401 Error'))
   if (policy?.sync_error) issues.push(t('同步失败', 'Sync failed'))
   if (policy?.credential_blocked) issues.push(t('凭证失效', 'Invalid credential'))
   else if (account?.unavailable || account?.status === 'error') issues.push(t('暂不可用', 'Unavailable'))
   if (account && (quotaErrors.has(account.name) || snapshot?.error)) issues.push(t('额度查询失败', 'Quota lookup failed'))
   if (snapshot?.groups.some(group => group.degraded)) issues.push(t('分组降级', 'Group degraded'))
   const labels = [...issues]
-  if (paused) labels.push(policy?.sync_state === 'paused' ? t('额度暂停', 'Quota paused') : t('暂停待同步', 'Pause pending sync'))
-  if (disabled) labels.push(policy?.manual_disabled ? t('人工禁用', 'Manually disabled') : t('已禁用', 'Disabled'))
+  if (paused) labels.push(policy?.sync_state === 'paused' || account?.disabled_source === 'quota' ? t('额度暂停', 'Quota paused') : t('暂停待同步', 'Pause pending sync'))
+  if (disabled) labels.push(account ? disabledLabel(account, t) : t('已禁用', 'Disabled'))
   return { ...row, labels, matches: { all: true, enabled: !row.disabled, paused, error: !!issues.length, disabled },
     windows: account && row.provider === 'codex' ? codexWindows(account) : [], summary: quotaSummary(row) }
 }
@@ -248,6 +253,7 @@ async function load() {
   if (disposed || hasDrafts.value) { loading.value = false; return }
   const [credentials, upstreams, scheduler] = results
   if (credentials.status === 'fulfilled') {
+    windowStatus.value = credentials.value.window_usage_status
     accounts.value = credentials.value.items
     rules.value = credentials.value.priority_rules
     if (credentials.value.degraded)
@@ -523,6 +529,7 @@ watch(tab, (value, previous) => { if (value === 'all' && previous !== 'all') voi
         <div class="hub-overview">
           <span class="scheduler-state"><ShieldCheck class="size-4" />{{ schedulerLabel }}</span>
           <span v-if="agGroupCount">{{ t(`已读取 ${agGroupCount} 个 Antigravity 分组`, `${agGroupCount} Antigravity groups loaded`) }}</span>
+          <KeeperWindowStatus :status="windowStatus" />
           <span v-if="lastRefresh" class="hub-refresh">{{ t('列表上次更新', 'Lists updated') }} {{ formatDateTime(lastRefresh) }}</span>
         </div>
       </div>
@@ -834,7 +841,7 @@ watch(tab, (value, previous) => { if (value === 'all' && previous !== 'all') voi
                               {{ formatDateTime(win.usage.reset_at) }}</span><span v-if="win.usage.stale">{{
                               t('数据需刷新', 'Refresh needed')
                             }}</span>
-                          </template><span v-else>{{
+                          </template><span v-else-if="windowStatus?.pending && win.reset">{{ t('汇总中', 'Updating') }}</span><span v-else>{{
                             t(
                               '窗口用量尚不可用，请在 OAuth 凭证中刷新巡检。',
                               'Window usage unavailable. Refresh inspection in OAuth credentials.',

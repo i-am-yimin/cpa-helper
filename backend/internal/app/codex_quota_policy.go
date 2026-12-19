@@ -365,6 +365,9 @@ func (a *App) restoreCodexQuota(ctx context.Context, cfg AppConfig, name string,
 		return fail(err)
 	}
 	*state = recovered
+	if err := a.recordKeeperDisabledSource(ctx, name, "codex", ""); err != nil {
+		return false, err
+	}
 	remote["disabled"], remote["priority"] = false, *priority
 	return true, nil
 }
@@ -517,6 +520,11 @@ func (a *App) setCodexManualPriorityLocked(ctx context.Context, cfg AppConfig, n
 			_ = a.setKeeperRemoteDisabled(ctx, cfg, name, true)
 		}
 		return err
+	}
+	if resume {
+		if err := a.recordKeeperDisabledSource(ctx, name, "codex", ""); err != nil {
+			return err
+		}
 	}
 	_, err = a.db.ExecContext(ctx, `UPDATE codex_keeper_auth_states SET priority = ?, disabled = ?, restore_priority = NULL, latest_action = ?, updated_at = ? WHERE auth_name = ?`, priority, keeperBool(confirmed["disabled"]), "手动设置优先级", dbTime(now), name)
 	return err

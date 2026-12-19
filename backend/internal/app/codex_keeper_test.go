@@ -35,6 +35,7 @@ type keeperSettingsResponse struct {
 
 type keeperAccountsResponse struct {
 	Items []struct {
+		DisabledSource string                      `json:"disabled_source"`
 		Name           string                      `json:"name"`
 		Provider       string                      `json:"provider"`
 		AuthIndex      *string                     `json:"auth_index"`
@@ -2103,8 +2104,10 @@ func TestKeeperRefreshDisabledAccountChecksUsageAndRecordsBadCredential(t *testi
 	if item.LastError == nil || !strings.Contains(*item.LastError, "凭证不可用") {
 		t.Fatalf("disabled-bad-token last_error = %v, want credential error", item.LastError)
 	}
-	if item.LatestAction == nil || !strings.Contains(*item.LatestAction, "禁用凭证") {
-		t.Fatalf("disabled-bad-token latest_action = %v, want keeper disable action", item.LatestAction)
+	// No disable PATCH was sent. A later 401 must not grant Keeper ownership
+	// of a credential that was already disabled before the first inspection.
+	if item.DisabledSource != "" || item.LatestAction == nil || !strings.HasPrefix(*item.LatestAction, "刷新发现凭证不可用") {
+		t.Fatalf("expected a diagnosis with unknown original source, got %+v", item)
 	}
 
 	db, err := sql.Open("sqlite", filepath.Join(dataDir, "db", "cpa_helper.sqlite3")+"?_pragma=foreign_keys(1)&_pragma=busy_timeout(5000)")

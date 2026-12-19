@@ -1,6 +1,7 @@
 package migrations
 
 import (
+	"slices"
 	"strings"
 	"testing"
 )
@@ -15,6 +16,11 @@ func TestPostgresImportBaselineTracksLatestSchema(t *testing.T) {
 	schema, err := PostgresImportSchema()
 	if err != nil || !strings.Contains(string(schema), "CREATE TABLE antigravity_group_policies") || strings.Contains(string(schema), "DROP TABLE antigravity_group_policies") {
 		t.Fatalf("invalid import schema: %v", err)
+	}
+	for _, table := range []string{"keeper_window_rollup_state", "keeper_disabled_sources", "exchange_rate"} {
+		if !slices.Contains(PostgreSQLTables, table) || !strings.Contains(string(schema), "CREATE TABLE "+table+" (") || strings.Contains(string(schema), "DROP TABLE "+table) {
+			t.Fatalf("incomplete PostgreSQL import baseline for %s", table)
+		}
 	}
 	if !strings.Contains(string(schema), "CREATE TABLE codex_quota_policies") || !strings.Contains(strings.Join(PostgreSQLTables, ","), "codex_quota_policies") || strings.Contains(string(schema), "DROP TABLE codex_quota_policies") {
 		t.Fatal("Codex quota latch missing from PostgreSQL import schema or manifest")

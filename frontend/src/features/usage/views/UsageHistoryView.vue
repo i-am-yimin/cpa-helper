@@ -18,6 +18,7 @@ import { Toggle } from '@/components/ui/toggle'
 import {
   CircleCheck,
   CircleDollarSign,
+  Database,
   ClipboardList,
   Cpu,
   Gauge,
@@ -332,6 +333,7 @@ const filterForm = reactive({
   user_id: numberFromQuery(route.query.user_id),
   api_key_description:
     typeof route.query.api_key_description === 'string' ? route.query.api_key_description : null,
+  source_key: props.scope === 'admin' && typeof route.query.source_key === 'string' ? route.query.source_key : null,
   provider: typeof route.query.provider === 'string' ? route.query.provider : null,
   model: typeof route.query.model === 'string' ? route.query.model : null,
   endpoint: typeof route.query.endpoint === 'string' ? route.query.endpoint : null,
@@ -355,6 +357,7 @@ const selectOptions = computed(() => ({
     label: apiKeyFilterLabel(item),
     value: item.key,
   })),
+  sources: options.value.sources.map(item => ({ label: item.label, value: item.key })),
   providers: options.value.providers.map((item) => ({ label: item, value: item })),
   models: options.value.models.map((item) => ({ label: item, value: item })),
   endpoints: options.value.endpoints.map((item) => ({ label: item, value: item })),
@@ -427,6 +430,17 @@ const filterComboboxes = computed<UsageFilterCombobox[]>(() => {
     })
   }
 
+  if (props.scope === 'admin') {
+    items.push({
+      key: 'source', icon: Database, value: filterForm.source_key, options: selectOptions.value.sources,
+      placeholder: t('来源', 'Source'), searchPlaceholder: t('搜索来源', 'Search sources'),
+      emptyText: t('没有匹配的来源', 'No matching sources'),
+      onChange: (value: unknown) => {
+        filterForm.source_key = normalizeSelectValue(value)
+        refreshAfterFilterChange()
+      },
+    })
+  }
   return items
 })
 
@@ -479,6 +493,7 @@ function buildFilters(): UsageFilters {
     end: dateRange.value ? formatLocalDateTimeParam(dateRange.value[1]) : undefined,
     user_id: isAccountScope.value ? undefined : (filterForm.user_id ?? undefined),
     api_key_description: isAccountScope.value ? (filterForm.api_key_description ?? undefined) : undefined,
+    source_key: props.scope === 'admin' ? filterForm.source_key ?? undefined : undefined,
     provider: filterForm.provider ?? undefined,
     model: filterForm.model ?? undefined,
     endpoint: filterForm.endpoint ?? undefined,
@@ -522,6 +537,7 @@ function normalizeSelectValue(value: unknown): string | null {
 }
 
 function refreshAfterFilterChange() {
+  void router.replace({ query: filtersToQuery(buildFilters(), activeQuickRange.value) })
   void refresh()
 }
 
@@ -564,6 +580,7 @@ function handleFailedChange(value: unknown) {
 async function applyQuickRange(key: QuickRangeKey) {
   activeQuickRange.value = key
   dateRange.value = buildQuickRange(key)
+  void router.replace({ query: filtersToQuery(buildFilters(), key) })
   await refresh()
 }
 
@@ -573,6 +590,7 @@ function handleQuickRangeChange(value: unknown) {
   }
 }
 
+let disposed = false
 let queuedRefresh: RefreshOptions | null = null
 
 function queueRefresh(options: RefreshOptions) {
@@ -606,6 +624,7 @@ async function refresh({ silent = false }: RefreshOptions = {}) {
       quotaRequest,
     ] as const)
 
+    if (disposed || queuedRefresh) return
     if (overviewResult.status === 'rejected') {
       throw overviewResult.reason
     }
@@ -1122,6 +1141,8 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  disposed = true
+  queuedRefresh = null
   document.removeEventListener('visibilitychange', handleVisibilityChange)
   if (autoRefreshTimer !== undefined) {
     window.clearInterval(autoRefreshTimer)
@@ -1655,7 +1676,7 @@ onBeforeUnmount(() => {
 
 .field-row {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr)) minmax(184px, 1.2fr);
+  grid-template-columns: repeat(auto-fit, minmax(148px, 1fr));
   gap: 8px;
   align-items: stretch;
   width: 100%;

@@ -29,21 +29,20 @@ import (
 )
 
 const (
-	keeperUsageURL                 = "https://chatgpt.com/backend-api/wham/usage"
-	keeperResetCreditsURL          = "https://chatgpt.com/backend-api/wham/rate-limit-reset-credits"
-	keeperResetCreditsConsumeURL   = "https://chatgpt.com/backend-api/wham/rate-limit-reset-credits/consume"
-	keeperLogFilePrefix            = "codex-keeper-"
-	keeperLogComponent             = "codex_keeper"
-	keeperLogRetainedFiles         = 3
-	keeperMaxInMemoryLogs          = 300
-	keeperQuotaWindowUsageCacheTTL = 30 * time.Second
-	keeperMaxAuthFileSize          = 10 << 20
-	keeperMaxOAuthStateLength      = 4 << 10
-	keeperMaxOAuthURLLength        = 32 << 10
-	keeperMaxOAuthProjectIDLength  = 256
-	keeperFiveHourWindowSeconds    = 5 * 60 * 60
-	keeperWeekWindowSeconds        = 7 * 24 * 60 * 60
-	keeperMonthWindowSeconds       = 30 * 24 * 60 * 60
+	keeperUsageURL                = "https://chatgpt.com/backend-api/wham/usage"
+	keeperResetCreditsURL         = "https://chatgpt.com/backend-api/wham/rate-limit-reset-credits"
+	keeperResetCreditsConsumeURL  = "https://chatgpt.com/backend-api/wham/rate-limit-reset-credits/consume"
+	keeperLogFilePrefix           = "codex-keeper-"
+	keeperLogComponent            = "codex_keeper"
+	keeperLogRetainedFiles        = 3
+	keeperMaxInMemoryLogs         = 300
+	keeperMaxAuthFileSize         = 10 << 20
+	keeperMaxOAuthStateLength     = 4 << 10
+	keeperMaxOAuthURLLength       = 32 << 10
+	keeperMaxOAuthProjectIDLength = 256
+	keeperFiveHourWindowSeconds   = 5 * 60 * 60
+	keeperWeekWindowSeconds       = 7 * 24 * 60 * 60
+	keeperMonthWindowSeconds      = 30 * 24 * 60 * 60
 )
 
 type KeeperRunner struct {
@@ -146,6 +145,7 @@ type keeperOAuthCallbackRequest struct {
 }
 
 type keeperAccount struct {
+	DisabledSource         string         `json:"-"`
 	Name                   string         `json:"name"`
 	Provider               string         `json:"provider"`
 	Email                  *string        `json:"email"`
@@ -199,6 +199,7 @@ type keeperAccountResponse struct {
 	Weight                 *int                            `json:"weight"`
 	RequestRetry           *int                            `json:"request_retry"`
 	Disabled               bool                            `json:"disabled"`
+	DisabledSource         string                          `json:"disabled_source,omitempty"`
 	Unavailable            bool                            `json:"unavailable"`
 	RuntimeOnly            bool                            `json:"runtime_only"`
 	Status                 *string                         `json:"status"`
@@ -268,13 +269,6 @@ type keeperQuotaWindowUsage struct {
 type keeperQuotaWindowUsagePair struct {
 	Primary   *keeperQuotaWindowUsage
 	Secondary *keeperQuotaWindowUsage
-}
-
-type keeperWindowUsageCache struct {
-	mu        sync.Mutex
-	key       string
-	expiresAt time.Time
-	usages    map[string]keeperQuotaWindowUsagePair
 }
 
 type keeperResetCreditsResponse struct {
@@ -1076,22 +1070,23 @@ func (a *App) handleCodexKeeper(w http.ResponseWriter, r *http.Request) error {
 		if err := requireMethod(r, http.MethodGet); err != nil {
 			return err
 		}
-		accounts, degraded, err := a.listKeeperCredentials(r.Context())
-		if err != nil {
-			return err
-		}
-		windowUsages, err := a.keeperQuotaWindowUsages(r.Context(), accounts)
-		if err != nil {
-			return err
-		}
 		cfg, err := a.loadConfig(r.Context())
 		if err != nil {
 			return err
 		}
+		accounts, degraded, err := a.listKeeperCredentials(r.Context(), cfg)
+		if err != nil {
+			return err
+		}
+		if err := a.attachKeeperDisabledSources(r.Context(), accounts); err != nil {
+			return err
+		}
+		windowUsages, usageStatus := a.readKeeperWindowRollup(r.Context(), cfg.Collector.CLIProxyURL, accounts, time.Now(), !degraded)
 		writeJSON(w, http.StatusOK, map[string]any{
-			"items":          a.keeperAccountResponses(accounts, windowUsages),
-			"priority_rules": sortedPriorityRules(cfg.CodexKeeperPriorityRule),
-			"degraded":       degraded,
+			"items":               a.keeperAccountResponses(accounts, windowUsages),
+			"priority_rules":      sortedPriorityRules(cfg.CodexKeeperPriorityRule),
+			"degraded":            degraded,
+			"window_usage_status": usageStatus,
 		})
 		return nil
 	case len(parts) == 3 && parts[0] == "auth-files" && parts[2] == "models":
@@ -1347,8 +1342,9 @@ func (a *App) keeperAccountResponses(accounts []keeperAccount, windowUsages map[
 	responses := make([]keeperAccountResponse, 0, len(accounts))
 	for _, account := range accounts {
 		usage := windowUsages[account.Name]
+		quotaPolicy := a.codexQuotaPolicyForAccount(account)
 		responses = append(responses, keeperAccountResponse{
-			QuotaPolicy:            a.codexQuotaPolicyForAccount(account),
+			QuotaPolicy:            quotaPolicy,
 			Name:                   account.Name,
 			Provider:               account.Provider,
 			Email:                  account.Email,
@@ -1362,6 +1358,7 @@ func (a *App) keeperAccountResponses(accounts []keeperAccount, windowUsages map[
 			Weight:                 account.Weight,
 			RequestRetry:           account.RequestRetry,
 			Disabled:               account.Disabled,
+			DisabledSource:         keeperAccountDisabledSource(account, quotaPolicy),
 			Unavailable:            account.Unavailable,
 			RuntimeOnly:            account.RuntimeOnly,
 			Status:                 account.Status,
@@ -1391,6 +1388,22 @@ func (a *App) keeperAccountResponses(accounts []keeperAccount, windowUsages map[
 		})
 	}
 	return responses
+}
+
+func keeperAccountDisabledSource(account keeperAccount, policy *codexQuotaPolicy) string {
+	if !account.Disabled {
+		return ""
+	}
+	if policy != nil {
+		if policy.ManualDisabled {
+			return "manual"
+		}
+		if policy.Paused {
+			return "quota"
+		}
+	}
+	// Neither a diagnostic status nor the absence of inspection history proves ownership.
+	return account.DisabledSource
 }
 
 func keeperResetCreditsForAccount(a *App, account keeperAccount) *keeperResetCreditsResponse {
@@ -1448,144 +1461,6 @@ func (a *App) deleteCachedKeeperResetCredits(authName string) {
 	a.keeperResetCache.mu.Lock()
 	defer a.keeperResetCache.mu.Unlock()
 	delete(a.keeperResetCache.items, authName)
-}
-
-func (a *App) keeperQuotaWindowUsages(ctx context.Context, accounts []keeperAccount) (map[string]keeperQuotaWindowUsagePair, error) {
-	if len(accounts) == 0 {
-		return map[string]keeperQuotaWindowUsagePair{}, nil
-	}
-	key, err := a.keeperQuotaWindowUsageCacheKey(ctx)
-	if err != nil {
-		return nil, err
-	}
-	now := time.Now().In(appTimeLocation)
-	if cached, ok := a.cachedKeeperQuotaWindowUsages(key, now); ok {
-		return cached, nil
-	}
-	usages, err := a.computeKeeperQuotaWindowUsages(ctx, accounts, now)
-	if err != nil {
-		return nil, err
-	}
-	a.storeKeeperQuotaWindowUsages(key, now.Add(keeperQuotaWindowUsageCacheTTL), usages)
-	return usages, nil
-}
-
-func (a *App) keeperQuotaWindowUsageCacheKey(ctx context.Context) (string, error) {
-	var stateUpdated, usageID sql.NullString
-	if err := a.db.QueryRowContext(ctx, `SELECT COALESCE(MAX(CAST(updated_at AS TEXT)), '') FROM codex_keeper_auth_states`).Scan(&stateUpdated); err != nil {
-		return "", err
-	}
-	if err := a.db.QueryRowContext(ctx, `SELECT COALESCE(CAST(MAX(id) AS TEXT), '') FROM usage_records`).Scan(&usageID); err != nil {
-		return "", err
-	}
-	return stateUpdated.String + "|" + usageID.String, nil
-}
-
-func (a *App) cachedKeeperQuotaWindowUsages(key string, now time.Time) (map[string]keeperQuotaWindowUsagePair, bool) {
-	a.keeperUsageCache.mu.Lock()
-	defer a.keeperUsageCache.mu.Unlock()
-	if key == "" || key != a.keeperUsageCache.key || !now.Before(a.keeperUsageCache.expiresAt) {
-		return nil, false
-	}
-	return copyKeeperQuotaWindowUsagePairs(a.keeperUsageCache.usages), true
-}
-
-func (a *App) storeKeeperQuotaWindowUsages(key string, expiresAt time.Time, usages map[string]keeperQuotaWindowUsagePair) {
-	a.keeperUsageCache.mu.Lock()
-	defer a.keeperUsageCache.mu.Unlock()
-	a.keeperUsageCache.key = key
-	a.keeperUsageCache.expiresAt = expiresAt
-	a.keeperUsageCache.usages = copyKeeperQuotaWindowUsagePairs(usages)
-}
-
-func copyKeeperQuotaWindowUsagePairs(source map[string]keeperQuotaWindowUsagePair) map[string]keeperQuotaWindowUsagePair {
-	if source == nil {
-		return map[string]keeperQuotaWindowUsagePair{}
-	}
-	copied := make(map[string]keeperQuotaWindowUsagePair, len(source))
-	for name, pair := range source {
-		copied[name] = keeperQuotaWindowUsagePair{
-			Primary:   copyKeeperQuotaWindowUsage(pair.Primary),
-			Secondary: copyKeeperQuotaWindowUsage(pair.Secondary),
-		}
-	}
-	return copied
-}
-
-func copyKeeperQuotaWindowUsage(source *keeperQuotaWindowUsage) *keeperQuotaWindowUsage {
-	if source == nil {
-		return nil
-	}
-	copied := *source
-	return &copied
-}
-
-func (a *App) computeKeeperQuotaWindowUsages(ctx context.Context, accounts []keeperAccount, now time.Time) (map[string]keeperQuotaWindowUsagePair, error) {
-	usages := map[string]keeperQuotaWindowUsagePair{}
-	sourceAccounts := map[string]string{}
-	aliases := map[string][]string{}
-	var minStart, maxEnd time.Time
-	maxWindowSeconds := 0
-
-	for _, account := range accounts {
-		addKeeperAuthAlias(aliases, account.Name, account.Name)
-		addKeeperSourceAccountAlias(sourceAccounts, account.Name, account.Name)
-		if account.AuthIndex != nil {
-			addKeeperAuthAlias(aliases, *account.AuthIndex, account.Name)
-		}
-		if account.Email != nil {
-			addKeeperAuthAlias(aliases, *account.Email, account.Name)
-			addKeeperSourceAccountAlias(sourceAccounts, *account.Email, account.Name)
-		}
-		if account.Disabled {
-			continue
-		}
-
-		pair := keeperQuotaWindowPairForAccount(account, now)
-		if pair.Primary == nil && pair.Secondary == nil {
-			continue
-		}
-		usages[account.Name] = pair
-		minStart, maxEnd = keeperQuotaWindowBounds(minStart, maxEnd, pair.Primary)
-		minStart, maxEnd = keeperQuotaWindowBounds(minStart, maxEnd, pair.Secondary)
-		for _, usage := range []*keeperQuotaWindowUsage{pair.Primary, pair.Secondary} {
-			if usage != nil && usage.WindowSeconds > maxWindowSeconds {
-				maxWindowSeconds = usage.WindowSeconds
-			}
-		}
-	}
-	if minStart.IsZero() || maxEnd.IsZero() {
-		return usages, nil
-	}
-
-	queryStart := minStart
-	if maxWindowSeconds > 0 {
-		maxLookbackStart := now.Add(-time.Duration(maxWindowSeconds) * time.Second)
-		if queryStart.Before(maxLookbackStart) {
-			queryStart = maxLookbackStart
-		}
-	}
-	records, err := a.keeperUsageRecordsInRange(ctx, queryStart, maxEnd)
-	if err != nil {
-		return nil, err
-	}
-	for _, record := range records {
-		accountName, ok := keeperAccountNameForUsageRecord(record, sourceAccounts, aliases)
-		if !ok {
-			continue
-		}
-		pair, ok := usages[accountName]
-		if !ok {
-			continue
-		}
-		if keeperRecordInQuotaWindow(record, pair.Primary) {
-			addRecordToKeeperQuotaWindowUsage(pair.Primary, record, nil)
-		}
-		if keeperRecordInQuotaWindow(record, pair.Secondary) {
-			addRecordToKeeperQuotaWindowUsage(pair.Secondary, record, nil)
-		}
-	}
-	return usages, nil
 }
 
 func keeperQuotaWindowPairForAccount(account keeperAccount, now time.Time) keeperQuotaWindowUsagePair {
@@ -1720,27 +1595,24 @@ func keeperAccountNameForUsageRecord(record UsageRecord, sourceAccounts map[stri
 		}
 	}
 
-	identifiers := []string{}
-	seen := map[string]bool{}
-	addIdentifier := func(value *string) {
+	lookup := func(value *string) (string, bool) {
 		if value == nil {
-			return
+			return "", false
 		}
-		normalized := strings.TrimSpace(*value)
-		key := keeperAuthAliasKey(normalized)
-		if key == "" || seen[key] {
-			return
-		}
-		seen[key] = true
-		identifiers = append(identifiers, normalized)
+		return keeperSingleAuthNameForUsageIdentifier(*value, aliases)
 	}
-	addIdentifier(record.AuthIndex)
-	addIdentifier(record.Source)
+	if name, ok := lookup(record.AuthIndex); ok {
+		return name, true
+	}
+	if name, ok := lookup(record.Source); ok {
+		return name, true
+	}
+	var payload map[string]any
+	if record.RawJSON == "" || json.Unmarshal([]byte(record.RawJSON), &payload) != nil {
+		return "", false
+	}
 	for _, field := range []string{"auth_index", "authIndex", "index", "auth_name", "authName", "account_id", "accountId", "email", "account_email", "accountEmail", "user_email", "userEmail"} {
-		addIdentifier(rawJSONStringField(record.RawJSON, field))
-	}
-	for _, identifier := range identifiers {
-		if name, ok := keeperSingleAuthNameForUsageIdentifier(identifier, aliases); ok {
+		if name, ok := lookup(usageJSONFieldString(payload, field)); ok {
 			return name, true
 		}
 	}
@@ -2753,17 +2625,21 @@ func (a *App) processKeeperAuthLocked(ctx context.Context, cfg AppConfig, authIn
 	if loadedState, err := a.getKeeperState(ctx, name); err == nil {
 		state = loadedState
 	}
-	recoverableUnauthorizedDisabled := disabled && isKeeperRecoverableUnauthorizedDisabledState(state)
+	recoverableUnauthorizedDisabled := disabled && !quotaPolicy.ManualDisabled && isKeeperRecoverableUnauthorizedDisabledState(state)
+	wasDisabled := disabled
 	if disabled && !manualRefresh && !recoverableUnauthorizedDisabled && !quotaPolicy.Paused {
 		result.Result = "disabled"
-		a.preserveKeeperBadCredentialDiagnosis(ctx, &result)
+		if state != nil && state.Disabled {
+			result.LastStatusCode = state.LastStatusCode
+			result.LastError = cloneStringPtr(state.LastError)
+			result.LatestAction = cloneStringPtr(state.LatestAction)
+		}
 		_ = a.upsertKeeperState(ctx, result)
 		return result
 	}
-	if keeperString(merged["access_token"]) == "" {
+	disableInvalid := func(message string) keeperAccountResult {
 		quotaPolicy.CredentialBlocked = true
 		_ = a.saveCodexQuotaPolicy(ctx, name, quotaPolicy)
-		message := "缺少 access token"
 		action := "刷新发现凭证不可用：" + message
 		if !cfg.CodexKeeper.DryRun {
 			if !disabled {
@@ -2773,6 +2649,9 @@ func (a *App) processKeeperAuthLocked(ctx context.Context, cfg AppConfig, authIn
 					result.Result = "network_error"
 					_ = a.upsertKeeperState(ctx, result)
 					return result
+				}
+				if err := a.recordKeeperDisabledSource(ctx, name, "codex", "automatic"); err != nil {
+					logFn(name + ": 记录巡检禁用来源失败：" + err.Error())
 				}
 			}
 			if !quotaPolicy.Paused {
@@ -2785,7 +2664,9 @@ func (a *App) processKeeperAuthLocked(ctx context.Context, cfg AppConfig, authIn
 				low := -1
 				result.Priority = &low
 			}
-			action = "禁用凭证：" + message
+			if !wasDisabled || (isKeeperAutomaticDisable(state) && !quotaPolicy.ManualDisabled && !quotaPolicy.Paused) {
+				action = "禁用凭证：" + message
+			}
 		} else {
 			action = "模拟禁用：" + message
 		}
@@ -2795,6 +2676,10 @@ func (a *App) processKeeperAuthLocked(ctx context.Context, cfg AppConfig, authIn
 		_ = a.upsertKeeperState(ctx, result)
 		logFn(name + ": " + action)
 		return result
+	}
+
+	if keeperString(merged["access_token"]) == "" {
+		return disableInvalid("缺少 access token")
 	}
 
 	usageResult := a.checkKeeperUsage(ctx, cfg, merged)
@@ -2809,43 +2694,11 @@ func (a *App) processKeeperAuthLocked(ctx context.Context, cfg AppConfig, authIn
 	}
 	result.LastStatusCode = usageResult.StatusCode
 	if isBadKeeperCredential(usageResult) {
-		quotaPolicy.CredentialBlocked = true
-		_ = a.saveCodexQuotaPolicy(ctx, name, quotaPolicy)
 		message := fmt.Sprintf("凭证不可用：HTTP %d", *usageResult.StatusCode)
 		if usageResult.Brief != "" {
 			message += "，" + usageResult.Brief
 		}
-		action := "刷新发现凭证不可用：" + message
-		if !cfg.CodexKeeper.DryRun {
-			if !disabled {
-				if err := a.setKeeperRemoteDisabled(ctx, cfg, name, true); err != nil {
-					message = "禁用坏凭证失败：" + err.Error()
-					result.Result = "network_error"
-					result.LastError = &message
-					_ = a.upsertKeeperState(ctx, result)
-					return result
-				}
-			}
-			if !quotaPolicy.Paused {
-				_ = a.setKeeperRemotePriority(ctx, cfg, name, nil)
-			}
-			disabled = true
-			result.Disabled = &disabled
-			result.Priority = nil
-			if quotaPolicy.Paused {
-				low := -1
-				result.Priority = &low
-			}
-			action = "禁用凭证：" + message
-		} else {
-			action = "模拟禁用：" + message
-		}
-		result.Result = "status_disabled"
-		result.LastError = &message
-		result.LatestAction = &action
-		_ = a.upsertKeeperState(ctx, result)
-		logFn(name + ": " + action)
-		return result
+		return disableInvalid(message)
 	}
 	if *usageResult.StatusCode < 200 || *usageResult.StatusCode >= 300 {
 		message := fmt.Sprintf("usage 检测失败：HTTP %d", *usageResult.StatusCode)
@@ -2916,6 +2769,9 @@ func (a *App) processKeeperAuthLocked(ctx context.Context, cfg AppConfig, authIn
 				_ = a.upsertKeeperState(ctx, result)
 				logFn(name + ": " + message)
 				return result
+			}
+			if err := a.recordKeeperDisabledSource(ctx, name, "codex", ""); err != nil {
+				logFn(name + ": 清除禁用来源失败：" + err.Error())
 			}
 			disabled = false
 			result.Disabled = &disabled
@@ -4345,11 +4201,7 @@ func (a *App) checkKeeperUsage(ctx context.Context, cfg AppConfig, detail map[st
 	}
 }
 
-func (a *App) listKeeperCredentials(ctx context.Context) ([]keeperAccount, bool, error) {
-	cfg, err := a.loadConfig(ctx)
-	if err != nil {
-		return nil, false, err
-	}
+func (a *App) listKeeperCredentials(ctx context.Context, cfg AppConfig) ([]keeperAccount, bool, error) {
 	authFiles, err := a.listKeeperRemoteAuthFiles(ctx, cfg)
 	if err != nil {
 		accounts, localErr := a.listKeeperAccounts(ctx)
@@ -4793,7 +4645,7 @@ func (a *App) upsertKeeperState(ctx context.Context, result keeperAccountResult)
 			email = excluded.email,
 			auth_index = excluded.auth_index,
 			account_type = excluded.account_type,
-			disabled = excluded.disabled,
+			disabled = CASE WHEN ? <> 0 THEN codex_keeper_auth_states.disabled ELSE excluded.disabled END,
 			priority = excluded.priority,
 			restore_priority = CASE
 				WHEN ? <> 0 THEN NULL
@@ -4813,7 +4665,7 @@ func (a *App) upsertKeeperState(ctx context.Context, result keeperAccountResult)
 			last_checked_at = excluded.last_checked_at,
 			last_healthy_at = COALESCE(excluded.last_healthy_at, codex_keeper_auth_states.last_healthy_at),
 			updated_at = excluded.updated_at
-	`, result.Name, result.Email, result.AuthIndex, result.AccountType, boolValue(result.Disabled), result.Priority, result.RestorePriority, result.LatestAction, result.LastError, result.LastStatusCode, result.PrimaryUsedPercent, result.SecondaryUsedPercent, result.QuotaThreshold, dbTimePtr(result.PrimaryResetAt), dbTimePtr(result.SecondaryResetAt), result.PrimaryWindowSeconds, result.SecondaryWindowSeconds, checkedAt, lastHealthy, now, now, result.ClearRestorePriority)
+	`, result.Name, result.Email, result.AuthIndex, result.AccountType, boolValue(result.Disabled), result.Priority, result.RestorePriority, result.LatestAction, result.LastError, result.LastStatusCode, result.PrimaryUsedPercent, result.SecondaryUsedPercent, result.QuotaThreshold, dbTimePtr(result.PrimaryResetAt), dbTimePtr(result.SecondaryResetAt), result.PrimaryWindowSeconds, result.SecondaryWindowSeconds, checkedAt, lastHealthy, now, now, result.Disabled == nil, result.ClearRestorePriority)
 	return err
 }
 
@@ -4868,24 +4720,25 @@ func (a *App) setKeeperAccountDisabled(ctx context.Context, authName string, dis
 	if err := a.setKeeperRemoteDisabled(ctx, cfg, authName, disabled); err != nil {
 		return err
 	}
-	now := dbTime(time.Now())
-	var checkedAt any = now
-	var lastHealthy any
+	provider := keeperCredentialProvider(remote)
 	if !disabled {
-		lastHealthy = now
+		return a.recordKeeperDisabledSource(ctx, authName, provider, "")
 	}
-	_, err = a.db.ExecContext(ctx, `
-		UPDATE codex_keeper_auth_states
-		SET disabled = ?, restore_priority = NULL, latest_action = NULL, last_error = NULL,
-		    last_status_code = NULL, primary_used_percent = CASE WHEN ? <> 0 THEN NULL ELSE primary_used_percent END,
-		    secondary_used_percent = CASE WHEN ? <> 0 THEN NULL ELSE secondary_used_percent END,
-		    primary_reset_at = CASE WHEN ? <> 0 THEN NULL ELSE primary_reset_at END,
-		    secondary_reset_at = CASE WHEN ? <> 0 THEN NULL ELSE secondary_reset_at END,
-		    quota_threshold = CASE WHEN ? <> 0 THEN NULL ELSE quota_threshold END,
-		    last_checked_at = ?, last_healthy_at = COALESCE(?, last_healthy_at), updated_at = ?
-		WHERE auth_name = ?
-	`, disabled, disabled, disabled, disabled, disabled, disabled, checkedAt, lastHealthy, now, authName)
-	return err
+	if keeperIsCodexProvider(provider) {
+		// A manual change can precede the first inspection. Do not fabricate a
+		// health check or overwrite its diagnostic fields when setting the latch.
+		now := dbTime(time.Now())
+		_, err = a.db.ExecContext(ctx, `INSERT INTO codex_keeper_auth_states
+			(auth_name, email, auth_index, disabled, priority, created_at, updated_at)
+			VALUES (?, ?, ?, 1, ?, ?, ?)
+			ON CONFLICT(auth_name) DO UPDATE SET disabled = 1, restore_priority = NULL,
+			latest_action = NULL, updated_at = excluded.updated_at`,
+			authName, keeperStringPtr(remote["email"]), keeperRemoteAuthIndex(remote), keeperIntPtr(remote["priority"]), now, now)
+		if err != nil {
+			return err
+		}
+	}
+	return a.recordKeeperDisabledSource(ctx, authName, provider, "manual")
 }
 
 func (a *App) deleteKeeperAccount(ctx context.Context, authName string) error {
@@ -4901,6 +4754,9 @@ func (a *App) deleteKeeperAccount(ctx context.Context, authName string) error {
 	_, err = a.db.ExecContext(ctx, `DELETE FROM codex_keeper_auth_states WHERE auth_name = ?`, authName)
 	if err == nil {
 		a.deleteCachedKeeperResetCredits(authName)
+		if err := a.recordKeeperDisabledSource(ctx, authName, "", ""); err != nil {
+			return err
+		}
 		_, err = a.db.ExecContext(ctx, `DELETE FROM codex_quota_policies WHERE auth_name = ?`, authName)
 	}
 	return err
@@ -5302,22 +5158,13 @@ func isKeeperTransientWarning(result keeperHTTPResult) bool {
 	return strings.Contains(text, "service_unavailable_error") || strings.Contains(text, "server_is_overloaded")
 }
 
-func (a *App) preserveKeeperBadCredentialDiagnosis(ctx context.Context, result *keeperAccountResult) {
-	state, err := a.getKeeperState(ctx, result.Name)
-	if err != nil || !isKeeperBadCredentialDisableAction(state.LatestAction) {
-		return
-	}
-	result.LastStatusCode = state.LastStatusCode
-	result.LastError = cloneStringPtr(state.LastError)
-	result.LatestAction = cloneStringPtr(state.LatestAction)
+func isKeeperAutomaticDisable(state *keeperAuthState) bool {
+	return state != nil && state.Disabled && isKeeperBadCredentialDisableAction(state.LatestAction)
 }
 
 func isKeeperRecoverableUnauthorizedDisabledState(state *keeperAuthState) bool {
-	return state != nil &&
-		state.Disabled &&
-		state.LastStatusCode != nil &&
-		*state.LastStatusCode == http.StatusUnauthorized &&
-		isKeeperBadCredentialDisableAction(state.LatestAction)
+	return isKeeperAutomaticDisable(state) && state.LastStatusCode != nil &&
+		*state.LastStatusCode == http.StatusUnauthorized
 }
 
 func isKeeperBadCredentialDisableAction(action *string) bool {

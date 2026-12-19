@@ -320,3 +320,23 @@ test('global pause rules validate windows and retain enabled thresholds after sa
   await expect(week).toHaveValue('1')
   await expect(save).toBeDisabled()
 })
+
+test('disabled sources coexist with 401 and pending windows do not show a zero cost', async ({ page }) => {
+  const { accounts } = await fixture(page)
+  const cases = [['manual', '人工禁用'], ['automatic', '巡检自动禁用'], ['quota', '额度暂停'], ['', '已禁用']] as const
+  const items = cases.map(([source], index) => ({
+    ...accounts[0], name: 'test-' + index + '.json', email: 'person-' + index + '@example.test',
+    disabled: true, disabled_source: source, last_status_code: 401, primary_window_usage: null,
+  }))
+  await page.route('**/api/codex-keeper/accounts*', route => route.fulfill({ json: {
+    items, priority_rules: [], degraded: false, window_usage_status: { pending: true, updated_at: null },
+  } }))
+  await page.goto('/admin/upstreams')
+  await expect(page.locator('[data-window-rollup]').first()).toContainText('窗口用量正在更新', { timeout: 15000 })
+  for (const [index, [, label]] of cases.entries()) {
+    const row = page.locator('[data-upstream-row="oauth:test-' + index + '.json"]')
+    await expect(row).toContainText(label)
+    await expect(row).toContainText('401')
+    await expect(row).not.toContainText('$0.00')
+  }
+})

@@ -144,3 +144,44 @@ test('billing is responsive and regular users cannot navigate to it', async ({ p
   await expect(page).toHaveURL(/\/account\/usage/)
   await expect(page.getByRole('button', { name: '费用核算', exact: true })).toHaveCount(0)
 })
+
+test('sidebar and export retain compatible billing filters', async ({ page }) => {
+  await mockAPI(page)
+  const shared = { quick_range: 'last7d', provider: 'openai', model: 'gpt-model', source_key: 'src', failed: 'true' }
+  const query = new URLSearchParams({ ...shared, api_key_description: 'private', page: '4' })
+  const loaded = page.waitForRequest(req => new URL(req.url()).pathname === '/api/usage/billing')
+  await page.goto('/admin/billing?' + query)
+  const initial = new URL((await loaded).url()).searchParams
+  await expect(page.getByText('54 / 55', { exact: true })).toBeVisible({ timeout: 15000 })
+  const exportRequest = page.waitForRequest(req => new URL(req.url()).pathname === '/api/usage/billing/export')
+  await page.getByRole('button', { name: '导出', exact: true }).click()
+  const exported = new URL((await exportRequest).url()).searchParams
+  initial.forEach((value, key) => expect(exported.get(key)).toBe(value))
+  expect(initial.get('source_key')).toBe('src')
+  await page.getByText('请求明细', { exact: true }).first().click()
+  await expect(page).toHaveURL(/admin\/records/, { timeout: 15000 })
+  const params = new URL(page.url()).searchParams
+  for (const [key, value] of Object.entries(shared)) expect(params.get(key)).toBe(value)
+  expect(params.has('page')).toBe(false)
+  expect(params.has('api_key_description')).toBe(false)
+})
+
+test('currency preference survives reload and a missing quote restores USD', async ({ page }) => {
+  await mockAPI(page)
+  let available = true
+  await page.route('**/api/exchange-rate', route => route.fulfill({ json: available
+    ? { usd_cny: 7.2, published_at: '2026-12-18T10:00:00+08:00', fetched_at: '2026-12-18T10:01:00+08:00' }
+    : { usd_cny: null } }))
+  await page.goto('/admin/billing')
+  const first = page.locator('[data-billing-row]').first()
+  await expect(first).toContainText('$100.00', { timeout: 15000 })
+  await page.getByTestId('currency-toggle').click()
+  await expect(first).toContainText('¥720.00')
+  await expect(page.getByText(/发布时间 2026-12-18/).first()).toBeVisible()
+  await page.reload()
+  await expect(first).toContainText('¥720.00', { timeout: 15000 })
+  available = false
+  await page.reload()
+  await expect(first).toContainText('$100.00', { timeout: 15000 })
+  await expect(page.getByTestId('currency-toggle')).toHaveAttribute('aria-disabled', 'true')
+})

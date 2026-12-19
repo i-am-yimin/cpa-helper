@@ -165,6 +165,15 @@ func TestPostgresSQLiteTransfer(t *testing.T) {
 	if _, err := a.cleanupUsageBatch(ctx, 31, 100); err != nil {
 		t.Fatal(err)
 	}
+	if err := a.recordKeeperDisabledSource(ctx, "manual-fixture.json", "codex", "manual"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.db.Exec(`UPDATE keeper_window_rollup_state SET snapshot='{"scope":"transfer","entries":{}}' WHERE id=1`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.db.Exec(`UPDATE exchange_rate SET usd_cny=7.2, published_at=?, fetched_at=? WHERE id=1`, stamp, stamp); err != nil {
+		t.Fatal(err)
+	}
 	// Cross the import batch boundary with retained, priced details and nullable fields.
 	for i := range 205 {
 		if _, _, err := a.saveUsageMessage(ctx, []byte(fmt.Sprintf(`{"model":"migrate-model","request_id":"batch-%d","input_tokens":1234,"latency_ms":12.345,"ttft_ms":0.123}`, i))); err != nil {
