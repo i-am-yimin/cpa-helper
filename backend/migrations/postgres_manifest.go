@@ -2,8 +2,15 @@ package migrations
 
 import (
 	"bytes"
+	"fmt"
+	"io/fs"
+	"regexp"
+	"sort"
+	"strconv"
 	"strings"
 )
+
+var postgresMigrationFilenamePattern = regexp.MustCompile(`^(\d{12})_[^/]+\.sql$`)
 
 // PostgreSQLBaselineVersion is also the schema understood by the atomic SQLite importer.
 // Regenerate the import baseline/manifest when advancing the current schema.
@@ -27,4 +34,34 @@ func PostgresImportSchema() ([]byte, error) {
 		schema.WriteByte('\n')
 	}
 	return schema.Bytes(), nil
+}
+
+// PostgreSQLMigrationVersions returns every migration version in the embedded
+// PostgreSQL chain in execution order. Imports must record all applied versions
+// so goose does not treat the skipped historical files as missing migrations.
+func PostgreSQLMigrationVersions() ([]int64, error) {
+	entries, err := fs.ReadDir(PostgresFS, "postgres")
+	if err != nil {
+		return nil, err
+	}
+	versions := make([]int64, 0, len(entries))
+	for _, entry := range entries {
+		if entry.IsDir() {
+			continue
+		}
+		match := postgresMigrationFilenamePattern.FindStringSubmatch(entry.Name())
+		if len(match) != 2 {
+			continue
+		}
+		version, err := strconv.ParseInt(match[1], 10, 64)
+		if err != nil {
+			return nil, fmt.Errorf("parse PostgreSQL migration version from %s: %w", entry.Name(), err)
+		}
+		versions = append(versions, version)
+	}
+	if len(versions) == 0 {
+		return nil, fmt.Errorf("no PostgreSQL migrations found")
+	}
+	sort.Slice(versions, func(i, j int) bool { return versions[i] < versions[j] })
+	return versions, nil
 }

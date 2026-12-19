@@ -140,8 +140,20 @@ func TransferSQLite(ctx context.Context, source string, verifyOnly bool, out io.
             tstamp TIMESTAMP NOT NULL DEFAULT now())`); err != nil {
 			return err
 		}
-		if _, err := tx.ExecContext(ctx, "INSERT INTO goose_db_version(version_id,is_applied) VALUES (0,true), (?,true)", migrations.LatestVersion); err != nil {
+		versions, err := migrations.PostgreSQLMigrationVersions()
+		if err != nil {
 			return err
+		}
+		if _, err := tx.ExecContext(ctx, "INSERT INTO goose_db_version(version_id,is_applied) VALUES (0,true)"); err != nil {
+			return err
+		}
+		for _, version := range versions {
+			if _, err := tx.ExecContext(ctx, "INSERT INTO goose_db_version(version_id,is_applied) VALUES (?,true)", version); err != nil {
+				return err
+			}
+		}
+		if versions[len(versions)-1] != migrations.LatestVersion {
+			return fmt.Errorf("PostgreSQL migration chain latest version %d does not match %d", versions[len(versions)-1], migrations.LatestVersion)
 		}
 	}
 	if err := tx.Commit(); err != nil {
