@@ -2,7 +2,7 @@ name: Frontend checks
 
 on:
   push:
-    branches: [main, ext]
+    branches: [main, ext, codex/verify-observability]
     paths: ['frontend/**', 'VERSION', '.github/workflows/frontend-checks.yml']
   pull_request:
     paths: ['frontend/**', 'VERSION', '.github/workflows/frontend-checks.yml']
