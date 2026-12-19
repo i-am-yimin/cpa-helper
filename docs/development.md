@@ -2,7 +2,7 @@
 
 ## 2026-12-12 上游功能适配
 
-本轮从本 fork 的 `origin/ext@5fc30bf` 开始，对照 `HanadaLee/cpa-helper:ext@3e427286`，没有合并整条上游分支。
+本轮基于本 fork 线上 `origin/ext@2351dcd4`，没有合并整条上游分支。阶段 0 使用独立分支 `codex/phase0-compatibility` 建立迁移和兼容基线。
 
 | 参考提交 | 在本 fork 中的处理 |
 | --- | --- |
@@ -17,12 +17,12 @@
 ## 分支与上游
 
 本 fork 来自 `HanadaLee/cpa-helper`，后者来自 `walkingddd/CPA-Helper`。
-以下状态更新于 2026-11-08：
+以下状态更新于 2026-12-19：
 
 | 分支 | 用途与状态 |
 | --- | --- |
 | `main` | 同步 `walkingddd/CPA-Helper:main`，当前提交 `4723a47`（2026-10-10）。本地 `main` 跟踪 `origin/main`。 |
-| `ext` | HanadaLee 持续维护的扩展版本，最后提交 `110ee33`（2026-11-03）；作为本次适配基线。精简前，它比当时的 `main`（`0560f9e`）多 223 个提交。 |
+| `ext` | 本 fork 的线上扩展版本，当前提交 `2351dcd4`；阶段 0 以此作为后续适配基线。HanadaLee 的远端变更按功能选择移植。 |
 | `chore/repository-slimdown` | 基于 `ext` 的仓库、依赖和构建精简。 |
 
 早期 CPAMC 功能分支 `cpamc` 已按要求从本 fork 删除。
