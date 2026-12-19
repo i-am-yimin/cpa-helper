@@ -185,3 +185,88 @@ test('currency preference survives reload and a missing quote restores USD', asy
   await expect(first).toContainText('$100.00', { timeout: 15000 })
   await expect(page.getByTestId('currency-toggle')).toHaveAttribute('aria-disabled', 'true')
 })
+
+test('performance is opt-in, respects the selected model and recovers from a failed refresh', async ({ page }) => {
+  await mockAPI(page)
+  const summary = { start: '2026-12-15T10:00:00+08:00', end: '2026-12-15T12:00:00+08:00', total_records: 4 }
+  await page.route('**/api/usage/overview**', route => route.fulfill({ json: { summary, trends: [], today_trends: [] } }))
+  const observabilityBucket = {
+    latency: {
+      times: [Date.parse('2026-12-15T10:00:00+08:00'), Date.parse('2026-12-15T11:00:00+08:00')],
+      sample_counts: [2, 2],
+      p50: [1000, 1500],
+      p95: [2000, 3000],
+      p99: [2500, 3500],
+      average: [1250, 1750],
+    },
+    throughput: [
+      {
+        timestamp_ms: Date.parse('2026-12-15T10:00:00+08:00'), output_tokens: 300, decode_duration_ms: 3000,
+        output_samples: 2, average_tokens: 300, average_duration_ms: 4000, average_samples: 2,
+        visible_tokens: 280, visible_duration_ms: 4000, visible_samples: 2,
+      },
+      {
+        timestamp_ms: Date.parse('2026-12-15T11:00:00+08:00'), output_tokens: 200, decode_duration_ms: 2000,
+        output_samples: 2, average_tokens: 220, average_duration_ms: 3200, average_samples: 2,
+        visible_tokens: 200, visible_duration_ms: 3200, visible_samples: 2,
+      },
+    ],
+    cache: [
+      {
+        timestamp_ms: Date.parse('2026-12-15T10:00:00+08:00'), requests: 2, cached_requests: 1,
+        input_tokens: 1000, cache_read_tokens: 200, cache_write_tokens: 100, cache_rate: 0.2,
+      },
+      {
+        timestamp_ms: Date.parse('2026-12-15T11:00:00+08:00'), requests: 2, cached_requests: 2,
+        input_tokens: 800, cache_read_tokens: 240, cache_write_tokens: 80, cache_rate: 0.3,
+      },
+    ],
+  }
+
+  const observability = {
+    start: summary.start,
+    end: summary.end,
+    timings: {
+      latency: { p50: 1250, p90: 2000, p95: 2500, p99: 3000, average: 1750, sample_count: 4 },
+      ttft: { p50: 300, p90: 500, p95: 600, p99: 700, average: 400, sample_count: 3 },
+      ttfa: { p50: 500, p90: 700, p95: 800, p99: 900, average: 600, sample_count: 3 },
+      first_content: { p50: 300, p90: 500, p95: 600, p99: 700, average: 400, sample_count: 3 },
+    },
+    histogram: { edges_ms: [0, 100, 250, 500, 1000, 2500, 5000, 10000], counts: [0, 0, 0, 1, 2, 1, 0, 0], sample_count: 4 },
+    cache: {
+      requests: 22, cached_requests: 10, cache_hit_request_ratio: 0.4545,
+      input_tokens: 1800, cache_read_tokens: 440, cache_write_tokens: 180, cache_read_rate: 0.2444,
+    },
+    request_size: {
+      edges: [0, 65536, 262144, 524288, 786432, 1048576, 2097152],
+      requests: [2, 1, 1, 0, 1, 0, 0], failures: [0, 0, 0, 0, 1, 0, 0],
+      websocket_requests: [0, 0, 1, 0, 1, 0, 0], websocket_failures: [0, 0, 0, 0, 1, 0, 0],
+      sample_count: 5, unmeasured: 1,
+    },
+    hour: observabilityBucket,
+    day: observabilityBucket,
+  }
+  const calls: URL[] = []
+  await page.route('**/api/usage/observability**', route => {
+    calls.push(new URL(route.request().url()))
+    if (calls.length === 2) return route.fulfill({ status: 503, json: { detail: 'temporarily unavailable' } })
+    return route.fulfill({ json: calls.length === 1 ? observability : { cache: { requests: 0 } } })
+  })
+  await page.goto('/admin/usage?model=gpt-model&provider=openai')
+  const open = page.getByRole('button', { name: '性能分析', exact: true })
+  await expect(open).toBeVisible({ timeout: 20000 })
+  expect(calls).toHaveLength(0)
+  await open.click()
+  const panel = page.getByTestId('usage-observability')
+  await expect(panel.getByText('TTFA', { exact: true })).toBeVisible({ timeout: 15000 })
+  expect(calls).toHaveLength(1)
+  expect(calls[0]?.searchParams.get('model')).toBe('gpt-model')
+  expect(calls[0]?.searchParams.get('provider')).toBe('openai')
+  await page.setViewportSize({ width: 390, height: 844 })
+  await expect.poll(() => panel.evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(2)
+  await page.getByRole('button', { name: '刷新分析' }).click()
+  await panel.getByRole('button', { name: '重试' }).click()
+  await expect(panel.getByText('暂无数据', { exact: true })).toBeVisible()
+  await page.getByRole('button', { name: '收起性能分析' }).click()
+  await expect(panel).toHaveCount(0)
+})
