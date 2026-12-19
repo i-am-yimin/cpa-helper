@@ -56,8 +56,10 @@ import {
   withUpstreamEnabled,
   replaceUpstreamSection,
   upstreamSectionNames,
+  getUpstreamUsage,
   type UpstreamItem,
   type UpstreamSection,
+  type UpstreamUsageResponse,
 } from '../api/upstreamApi'
 import type {
   AntigravityQuotaSnapshot,
@@ -67,6 +69,7 @@ import type {
 import { useI18n } from '@/shared/i18n'
 import { formatCompact, formatDateTime, formatUsd } from '@/shared/utils/format'
 
+const UpstreamUsageDetail = defineAsyncComponent(() => import('@/features/upstreams/components/UpstreamUsageDetail.vue'))
 const UpstreamEditor = defineAsyncComponent(
   () => import('./UpstreamManagementView.vue'),
 )
@@ -100,8 +103,16 @@ const accounts = ref<CodexKeeperAccount[]>([]),
 const sections = ref<Partial<Record<UpstreamSection, UpstreamItem[]>>>({}),
   apiVersion = ref(0),
   revision = ref('')
-const quotas = ref<Record<string, AntigravityQuotaSnapshot>>({}),
-  quotaLoading = reactive(new Set<string>())
+const quotas = ref<Record<string, AntigravityQuotaSnapshot>>({})
+const quotaLoading = reactive(new Set<string>())
+const upstreamUsage = ref<UpstreamUsageResponse | null>(null)
+const upstreamUsageLoading = ref(false)
+const upstreamUsageError = ref('')
+const upstreamUsageRange = computed(() => {
+  const end = new Date()
+  const start = new Date(end.getTime() - 7 * 24 * 60 * 60 * 1000)
+  return { start: start.toISOString(), end: end.toISOString(), label: t('近 7 天', 'Last 7 days') }
+})
 const expanded = reactive(new Set<string>()),
   busy = ref(''),
   schedulerPhase = ref('unknown'),
@@ -338,6 +349,23 @@ function codexWindows(account: CodexKeeperAccount) {
     return { key, label, usage, reset, stale: !!usage?.stale || (!!reset && Date.parse(reset) <= Date.now()),
       remaining: used == null ? null : Math.max(0, Math.min(100, 100 - used)) }
   })
+}
+function upstreamUsageForRow(row: Row) {
+  if (!upstreamUsage.value || row.kind !== 'api' || !row.section || row.index == null) return null
+  return upstreamUsage.value.sections[row.section]?.[row.index] ?? null
+}
+async function loadUpstreamUsage() {
+  if (upstreamUsageLoading.value) return
+  upstreamUsageLoading.value = true
+  upstreamUsageError.value = ''
+  try {
+    const range = upstreamUsageRange.value
+    upstreamUsage.value = await getUpstreamUsage(range.start, range.end)
+  } catch (error) {
+    upstreamUsageError.value = errorText(error, '上游用量加载失败', 'Failed to load upstream usage')
+  } finally {
+    upstreamUsageLoading.value = false
+  }
 }
 function quotaSummary(row: Row) {
   if (row.disabled) return { label: t('已禁用', 'Disabled'), remaining: null }
@@ -853,20 +881,26 @@ watch(tab, (value, previous) => { if (value === 'all' && previous !== 'all') voi
                     <template v-else>
                       <h2>{{ t('接入配置', 'Connection settings') }}</h2>
                       <p>{{ row.item?.['base-url'] || row.account?.name }}</p>
-                      <Button
-                        variant="outline"
-                        @click="
-                          changeTab(
-                            row.kind === 'api'
-                              ? 'configuration'
-                              : 'credentials',
-                          )
-                        "
-                      >
-                        {{
-                          t('编辑详细配置', 'Edit connection details')
-                        }}
-                      </Button>
+                      <div class="flex flex-wrap gap-2">
+                        <Button
+                          variant="outline"
+                          @click="changeTab(row.kind === 'api' ? 'configuration' : 'credentials')"
+                        >
+                          {{ t('编辑详细配置', 'Edit connection details') }}
+                        </Button>
+                        <Button v-if="row.kind === 'api'" variant="outline" :disabled="upstreamUsageLoading" @click="loadUpstreamUsage">
+                          {{ upstreamUsageLoading ? t('核算中…', 'Loading…') : t('查看上游用量', 'View upstream usage') }}
+                        </Button>
+                      </div>
+                      <UpstreamUsageDetail
+                        v-if="row.kind === 'api' && (upstreamUsage || upstreamUsageLoading || upstreamUsageError)"
+                        :usage="upstreamUsageForRow(row)"
+                        :loading="upstreamUsageLoading"
+                        :error="upstreamUsageError"
+                        :range-label="upstreamUsageRange.label"
+                        :partial="upstreamUsage?.partial ?? false"
+                        :unattributed="upstreamUsage?.unattributed"
+                      />
                     </template>
                   </div>
                 </TableCell>

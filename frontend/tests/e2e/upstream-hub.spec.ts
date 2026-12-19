@@ -36,6 +36,11 @@ async function fixture(page: Page) {
         data = { groups, checked_at: now, stale: false }
       } else data = { active: false, phase: 'ready', loaded: true, last_pick_at: '0001-01-01T00:00:00Z' }
     } else if (path === '/api/upstreams') { upstreamReads++; data = { sections: { 'openai-compatibility': upstreamItems }, api_version: 8, revision: '"revision-1"' } }
+    else if (path === '/api/upstreams/usage') data = {
+      revision: '"revision-1"', start: now, end: now, partial: false,
+      sections: { 'openai-compatibility': [{ records: 2, failed_records: 1, input_tokens: 100, output_tokens: 50, cached_tokens: 0, reasoning_tokens: 0, total_tokens: 150, base_cost_usd: 0.25, unpriced_records: 0, ambiguous: false, trends: [], models: [] }] },
+      unattributed: { records: 1, failed_records: 0, input_tokens: 10, output_tokens: 5, cached_tokens: 0, reasoning_tokens: 0, total_tokens: 15, base_cost_usd: 0.05, unpriced_records: 0, ambiguous: false, trends: [], models: [] },
+    }
     else if (path === '/api/upstreams/openai-compatibility') {
       savedUpstream = route.request().postDataJSON()
       upstreamItems = savedUpstream?.items as typeof upstreamItems
@@ -107,6 +112,18 @@ test('native API toggles preserve exclusions and show distinct credential identi
   await third.getByRole('switch').click()
   await expect.poll(() => saved?.[2]?.['excluded-models']).toBeUndefined()
   await expect(third.getByRole('switch')).toBeChecked()
+})
+
+test('API upstream details load retained usage and call out unattributed records', async ({ page }) => {
+  await fixture(page)
+  await page.goto('/admin/upstreams')
+  const api = page.locator('[data-upstream-row="openai-compatibility:0"]')
+  await api.getByRole('button', { name: /查看 .* 详情/ }).click()
+  await page.getByRole('button', { name: '查看上游用量', exact: true }).click()
+  const detail = page.locator('[data-upstream-usage-detail]')
+  await expect(detail).toContainText('有未归属用量')
+  await expect(detail).toContainText('2')
+  await expect(detail).toContainText('0.25')
 })
 
 test('idle plugin stays loaded and manual Codex resume cannot bypass active quota rules', async ({ page }) => {
