@@ -120,10 +120,8 @@ function updatePageSize(value: unknown) {
   justify-content: space-between;
   gap: 12px;
   padding: 12px 16px;
-  border: 1px solid var(--border);
-  border-top: 0;
-  border-radius: 0 0 var(--radius) var(--radius);
-  background: var(--card);
+  min-width: 0;
+  border-top: 1px solid var(--border);
 }
 
 .table-pagination-summary {
@@ -138,7 +136,17 @@ function updatePageSize(value: unknown) {
 @media (max-width: 720px) {
   .table-pagination-footer {
     justify-content: flex-start;
-    overflow-x: auto;
+    padding: 10px 8px;
+  }
+
+  .table-pagination-summary,
+  .table-pagination-footer :deep([data-slot="pagination-content"]) {
+    flex-wrap: wrap;
+    max-width: 100%;
+  }
+
+  .table-pagination-footer :deep([data-slot="pagination"]) {
+    max-width: 100%;
   }
 }
 </style>

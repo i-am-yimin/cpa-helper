@@ -6,6 +6,8 @@ import (
 	"net/http"
 	"strings"
 	"time"
+
+	"gopkg.in/yaml.v3"
 )
 
 const (
@@ -64,6 +66,25 @@ func (a *App) handleCPAConfig(w http.ResponseWriter, r *http.Request) error {
 		}
 		if current.APIVersion == 8 && !strongCPAConfigRevision(payload.Revision) {
 			return conflictError("CPA 配置版本缺失，请重新加载后再保存")
+		}
+		draft, err := parseRoutingConfig(payload.Content)
+		if err != nil {
+			if current.APIVersion == 8 && payload.Revision != current.Revision {
+				return conflictError("CPA 配置已被修改，请重新加载并核对后再保存")
+			}
+			return err
+		}
+		if draft.weighted() {
+			previous, err := parseRoutingConfig(current.Content)
+			if err != nil {
+				return err
+			}
+			if !previous.weighted() || (draft.groupEnabled() && !previous.groupEnabled()) {
+				phase, _ := a.groupSchedulerPhase(r.Context(), cfg)
+				if draft.groupEnabled() || phase == "ready" || (phase == "unknown" && previous.groupEnabled()) {
+					return validationError("分组调度插件不支持加权轮询，请选择轮询或优先填满")
+				}
+			}
 		}
 		path := "/v0/management/config.yaml"
 		if current.APIVersion == 8 {
@@ -164,4 +185,38 @@ func cpaConfigRevisionFromETag(value string) string {
 		return revision
 	}
 	return ""
+}
+
+// Inspect routing without re-serializing the original document or dropping unknown fields.
+type routingConfig struct {
+	Routing struct {
+		Strategy string `yaml:"strategy"`
+	} `yaml:"routing"`
+	Plugins struct {
+		Enabled bool `yaml:"enabled"`
+		Configs struct {
+			Scheduler struct {
+				Enabled bool `yaml:"enabled"`
+			} `yaml:"cpa-group-scheduler"`
+		} `yaml:"configs"`
+	} `yaml:"plugins"`
+}
+
+func (c routingConfig) weighted() bool {
+	return strings.EqualFold(strings.TrimSpace(c.Routing.Strategy), "weighted-round-robin")
+}
+
+func (c routingConfig) groupEnabled() bool {
+	return c.Plugins.Enabled && c.Plugins.Configs.Scheduler.Enabled
+}
+
+func parseRoutingConfig(content string) (routingConfig, error) {
+	var c routingConfig
+	decoder := yaml.NewDecoder(strings.NewReader(content))
+	var doc yaml.Node
+	if decoder.Decode(&doc) != nil || len(doc.Content) != 1 || doc.Content[0].Kind != yaml.MappingNode ||
+		doc.Decode(&c) != nil || decoder.Decode(&yaml.Node{}) != io.EOF {
+		return c, validationError("CPA 配置必须是单个有效的 YAML 对象")
+	}
+	return c, nil
 }

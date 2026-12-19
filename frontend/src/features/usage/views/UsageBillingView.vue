@@ -17,6 +17,7 @@ import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { exportUsageBilling, getUsageBilling, getUsageOptions } from '@/features/usage/api/usageApi'
 import { useI18n } from '@/shared/i18n'
 import type { UsageBillingItem, UsageBillingResponse, UsageFilters, UsageOptionsResponse } from '@/shared/types/api'
+import BillingPreviewDialog from '@/features/usage/components/BillingPreviewDialog.vue'
 import ExchangeRateNote from '@/shared/ui/ExchangeRateNote.vue'
 import DateTimeRangePicker from '@/shared/ui/DateTimeRangePicker.vue'
 import FilterCombobox from '@/shared/ui/FilterCombobox.vue'
@@ -214,6 +215,7 @@ onBeforeUnmount(() => { sequence++; window.clearInterval(timer) })
         <Button variant="outline" :disabled="loading" @click="refresh()">
           <Spinner v-if="loading" data-icon="inline-start" /><RefreshCw v-else data-icon="inline-start" />{{ t('刷新', 'Refresh') }}
         </Button>
+        <BillingPreviewDialog :filters="loadedFilters" :disabled="!response || loading" />
         <Button variant="outline" :disabled="!response || loading || exporting" @click="exportWorkbook">
           <Spinner v-if="exporting" data-icon="inline-start" /><Download v-else data-icon="inline-start" />{{ t('导出', 'Export') }}
         </Button>

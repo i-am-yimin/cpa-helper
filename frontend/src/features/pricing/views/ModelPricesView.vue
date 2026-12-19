@@ -189,6 +189,10 @@ const form = reactive<ModelPricePayload>({
   cache_read_usd_per_million: 0,
   cache_creation_usd_per_million: 0,
   request_usd: null,
+  quota_multiplier: 1,
+  ultrafast_enabled: false,
+  ultrafast_multiplier: 1,
+  long_context_ultrafast_unsupported: false,
   fast_enabled: false,
   fast_multiplier: 1,
   long_context_enabled: false,
@@ -489,6 +493,10 @@ function resetForm() {
   form.cache_read_usd_per_million = 0
   form.cache_creation_usd_per_million = 0
   form.request_usd = null
+  form.quota_multiplier = 1
+  form.ultrafast_enabled = false
+  form.ultrafast_multiplier = 1
+  form.long_context_ultrafast_unsupported = false
   form.fast_enabled = false
   form.fast_multiplier = 1
   form.long_context_enabled = false
@@ -534,6 +542,10 @@ function openCreate(prefill: Partial<ModelPricePayload> = {}) {
   form.cache_read_usd_per_million = prefill.cache_read_usd_per_million ?? 0
   form.cache_creation_usd_per_million = prefill.cache_creation_usd_per_million ?? 0
   form.request_usd = prefill.request_usd ?? null
+  form.quota_multiplier = prefill.quota_multiplier ?? 1
+  form.ultrafast_enabled = prefill.ultrafast_enabled ?? false
+  form.ultrafast_multiplier = prefill.ultrafast_multiplier ?? 1
+  form.long_context_ultrafast_unsupported = prefill.long_context_ultrafast_unsupported ?? false
   form.fast_enabled = prefill.fast_enabled ?? false
   form.fast_multiplier = prefill.fast_multiplier ?? 1
   form.long_context_enabled = prefill.long_context_enabled ?? false
@@ -563,6 +575,10 @@ function openEdit(row: ModelPrice) {
   form.cache_read_usd_per_million = row.cache_read_usd_per_million
   form.cache_creation_usd_per_million = row.cache_creation_usd_per_million
   form.request_usd = row.request_usd
+  form.quota_multiplier = row.quota_multiplier ?? 1
+  form.ultrafast_enabled = row.ultrafast_enabled ?? false
+  form.ultrafast_multiplier = row.ultrafast_multiplier ?? 1
+  form.long_context_ultrafast_unsupported = row.long_context_ultrafast_unsupported ?? false
   form.fast_enabled = row.fast_enabled
   form.fast_multiplier = row.fast_multiplier
   form.long_context_enabled = row.long_context_enabled
@@ -595,7 +611,7 @@ function normalizeNumberInput(value: string | number, fallback = 0): number {
 }
 
 function setPriceNumber(
-  field: PriceFieldName | 'fast_multiplier',
+  field: PriceFieldName | 'fast_multiplier' | 'quota_multiplier' | 'ultrafast_multiplier',
   value: string | number,
 ) {
   form[field] = normalizeNumberInput(value)
@@ -658,6 +674,10 @@ async function savePrice() {
     cache_read_usd_per_million: form.cache_read_usd_per_million,
     cache_creation_usd_per_million: form.cache_creation_usd_per_million,
     request_usd: requestUSD,
+    quota_multiplier: form.quota_multiplier,
+    ultrafast_enabled: form.ultrafast_enabled,
+    ultrafast_multiplier: form.ultrafast_enabled ? form.ultrafast_multiplier : 1,
+    long_context_ultrafast_unsupported: !requestPriceMode && form.long_context_enabled && form.ultrafast_enabled && form.long_context_ultrafast_unsupported,
     fast_enabled: form.fast_enabled,
     fast_multiplier: form.fast_enabled ? form.fast_multiplier : 1,
     long_context_enabled: !requestPriceMode && form.long_context_enabled,
@@ -680,6 +700,14 @@ async function savePrice() {
   }
   if (!payload.provider || !payload.model) {
     message.error(t('服务商和模型不能为空', 'Provider and model are required'))
+    return
+  }
+  if (!Number.isFinite(payload.quota_multiplier) || payload.quota_multiplier < 0) {
+    message.error(t('用户配额倍率必须为非负数', 'Quota multiplier must be non-negative'))
+    return
+  }
+  if (!Number.isFinite(payload.ultrafast_multiplier) || payload.ultrafast_multiplier <= 0) {
+    message.error(t('Ultrafast 倍率必须大于 0', 'Ultrafast multiplier must be positive'))
     return
   }
   if (!Number.isFinite(payload.fast_multiplier) || payload.fast_multiplier <= 0) {
@@ -796,6 +824,9 @@ function priceTiers(row: PriceDisplayRow): PriceTier[] {
   const tiers: PriceTier[] = []
   const addTier = (key: string, label: string, prefix: PriceTier['prefix'], supportsFast = true) => {
     tiers.push({ key, label, prefix, multiplier: 1 })
+    if (price.ultrafast_enabled && !(prefix.startsWith('long_context_') && price.long_context_ultrafast_unsupported)) {
+      tiers.push({ key: `${key}-ultrafast`, label: `${label} · Ultrafast`, prefix, multiplier: price.ultrafast_multiplier })
+    }
     if (supportsFast && price.fast_enabled) {
       tiers.push({ key: `${key}-fast`, label: `${label} · FAST`, prefix, multiplier: price.fast_multiplier })
     }
@@ -1048,6 +1079,9 @@ onMounted(() => {
                   <div class="model-price-badges">
                     <Badge :variant="priceStatusVariant(row)">{{ priceStatusLabel(row) }}</Badge>
                     <Badge :variant="billingUnitVariant(row)">{{ billingUnitLabel(row) }}</Badge>
+                    <Badge v-if="row.price && (row.price.quota_multiplier ?? 1) !== 1" variant="outline">
+                      {{ t('用户', 'User') }} ×{{ row.price.quota_multiplier }}
+                    </Badge>
                     <Badge v-if="row.in_cpa" variant="secondary" :title="t('CPA 可用模型', 'CPA available model')">CPA</Badge>
                   </div>
                 </div>
@@ -1136,6 +1170,14 @@ onMounted(() => {
               <FieldLabel for="price-model">{{ t('模型', 'Model') }}</FieldLabel>
               <Input id="price-model" v-model="form.model" required />
             </Field>
+            <Field class="wide-form-item">
+              <FieldLabel for="price-quota-multiplier">{{ t('用户配额倍率', 'User quota multiplier') }}</FieldLabel>
+              <Input
+                id="price-quota-multiplier" type="number" min="0" step="any" required
+                :model-value="form.quota_multiplier" @update:model-value="setPriceNumber('quota_multiplier', $event)"
+              />
+              <FieldDescription>{{ t('仅影响新请求。1 按原价扣费，0 对用户免费。上游成本和历史账单保持不变。', 'New requests only. Use 1 for the base price or 0 for free usage. Upstream costs and past bills stay unchanged.') }}</FieldDescription>
+            </Field>
             <Field orientation="horizontal" class="wide-form-item long-context-switch-row">
               <FieldContent>
                 <FieldLabel for="price-fast-enabled">{{ t('支持 FAST 模式', 'Supports FAST mode') }}</FieldLabel>
@@ -1152,6 +1194,20 @@ onMounted(() => {
                 step="0.01"
                 :model-value="form.fast_multiplier"
                 @update:model-value="setPriceNumber('fast_multiplier', $event)"
+              />
+            </Field>
+            <Field orientation="horizontal" class="wide-form-item long-context-switch-row">
+              <FieldContent>
+                <FieldLabel for="price-ultrafast-enabled">{{ t('支持 Ultrafast 模式', 'Supports Ultrafast mode') }}</FieldLabel>
+                <FieldDescription>{{ t('仅在用户请求且实际获得 Ultrafast 时应用该倍率。降档按实际档位计费。', 'Apply only when Ultrafast is requested and delivered. Downgrades use the delivered tier.') }}</FieldDescription>
+              </FieldContent>
+              <Switch id="price-ultrafast-enabled" v-model="form.ultrafast_enabled" />
+            </Field>
+            <Field v-if="form.ultrafast_enabled" class="wide-form-item">
+              <FieldLabel for="price-ultrafast-multiplier">{{ t('Ultrafast 倍率', 'Ultrafast multiplier') }}</FieldLabel>
+              <Input
+                id="price-ultrafast-multiplier" type="number" min="0" step="any" required
+                :model-value="form.ultrafast_multiplier" @update:model-value="setPriceNumber('ultrafast_multiplier', $event)"
               />
             </Field>
             <Field v-if="isRequestPriceForm" class="wide-form-item">
@@ -1301,6 +1357,13 @@ onMounted(() => {
                       step="any"
                       :model-value="form.long_context_cache_creation_usd_per_million"
                       @update:model-value="setPriceNumber('long_context_cache_creation_usd_per_million', $event)"
+                    />
+                  </Field>
+                  <Field v-if="form.ultrafast_enabled && form.long_context_enabled" orientation="horizontal" class="wide-form-item long-context-fast-row">
+                    <FieldLabel for="price-long-ultrafast">{{ t('长上下文支持 Ultrafast', 'Ultrafast for long context') }}</FieldLabel>
+                    <Switch
+                      id="price-long-ultrafast" :model-value="!form.long_context_ultrafast_unsupported"
+                      @update:model-value="form.long_context_ultrafast_unsupported = !$event"
                     />
                   </Field>
                   <Field
@@ -1619,9 +1682,8 @@ onMounted(() => {
 }
 
 .price-table :deep([data-slot="table-container"]) {
-  max-height: max(240px, calc(100dvh - 420px));
-  overflow: auto;
-  overscroll-behavior: contain;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
 }
 
 .table-loading-overlay {

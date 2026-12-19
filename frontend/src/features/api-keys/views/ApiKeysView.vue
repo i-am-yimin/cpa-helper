@@ -1421,7 +1421,7 @@ onMounted(refresh)
 
 .api-key-table-shell {
   min-width: 0;
-  overflow-x: auto;
+  overflow: hidden;
   border: 1px solid var(--border);
   border-radius: var(--radius-lg);
 }

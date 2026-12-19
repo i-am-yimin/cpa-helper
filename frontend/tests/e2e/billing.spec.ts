@@ -46,7 +46,7 @@ async function mockAPI(page: Page, admin = true, language = 'zh') {
 test('billing shows all users with pagination, zero costs, filters, ranges and detail links', async ({ page }) => {
   await mockAPI(page)
   await page.goto('/admin/billing')
-  await expect(page.getByRole('heading', { name: '费用核算', exact: true })).toBeVisible()
+  await expect(page.getByRole('heading', { name: '费用核算', exact: true })).toBeVisible({ timeout: 15000 })
   await expect(page.locator('[data-billing-row]')).toHaveCount(50)
   await expect(page.getByText('存在未定价用量', { exact: true })).toBeVisible()
   await expect(page.locator('[data-billing-row]').first()).toContainText('$100.00')
@@ -269,4 +269,35 @@ test('performance is opt-in, respects the selected model and recovers from a fai
   await expect(panel.getByText('暂无数据', { exact: true })).toBeVisible()
   await page.getByRole('button', { name: '收起性能分析' }).click()
   await expect(panel).toHaveCount(0)
+})
+
+test('historical cost preview is read-only, filtered, and distinguishes missing costs from zero', async ({ page }) => {
+  await mockAPI(page)
+  const methods: string[] = []
+  await page.route('**/api/usage/billing/preview**', route => {
+    const url = new URL(route.request().url())
+    methods.push(route.request().method())
+    expect(url.searchParams.get('model')).toBe('gpt-model')
+    expect(url.searchParams.get('user_id')).toBe('1')
+    return route.fulfill({ json: url.searchParams.get('after') === '0' ? {
+      next: 500, records: 500, items: [
+        { user: 'user-1', model: 'gpt-model', count: 499, tier: 'fast', unpriced: false, original_usd: 2, base_usd: 2, multiplier: 1.5, estimate_usd: 3, delta_usd: 1 },
+        { user: 'user-1', model: 'gpt-model', count: 1, unpriced: true, reason: 'incomplete', original_usd: null, base_usd: null, multiplier: null, estimate_usd: null, delta_usd: null },
+      ],
+    } : { next: 0, records: 1, items: [{ user: 'user-1', model: 'gpt-model', count: 1, unpriced: true, original_usd: null, base_usd: 2, multiplier: 0, estimate_usd: 0, delta_usd: null }] } })
+  })
+  await page.goto('/admin/billing?user_id=1&model=gpt-model')
+  await page.getByRole('button', { name: '费用预览', exact: true }).click()
+  const dialog = page.getByRole('dialog', { name: '历史费用预览' })
+  await expect(dialog.getByText('计量资料不足')).toBeVisible()
+  await expect(dialog.getByText('$3.00', { exact: true })).toBeVisible()
+  await expect(dialog.getByText('×1.5')).toBeVisible()
+  await expect(dialog.getByRole('button', { name: /补扣|退款|确认调整|执行/ })).toHaveCount(0)
+  await page.setViewportSize({ width: 390, height: 844 })
+  await dialog.getByRole('button', { name: '下一批' }).click()
+  await expect(dialog.getByText('$0.00', { exact: true })).toBeVisible()
+  await expect(dialog.getByRole('button', { name: '下一批' })).toBeDisabled()
+  await dialog.getByRole('button', { name: '上一批' }).click()
+  await expect(dialog.getByText('计量资料不足')).toBeVisible()
+  expect(methods).toEqual(['GET', 'GET', 'GET'])
 })

@@ -715,7 +715,7 @@ function formatPositiveLatency(value: number | null | undefined): string {
 }
 
 function formatModelWithReasoning(
-  record: Pick<UsageRecordListItem, 'model' | 'reasoning_effort' | 'request_service_tier'>,
+  record: Pick<UsageRecordListItem, 'model' | 'reasoning_effort' | 'request_service_tier' | 'billing_service_tier'>,
   includeFast = false,
 ): string {
   const model = textOrDash(record.model)
@@ -727,7 +727,9 @@ function formatModelWithReasoning(
   if (reasoningEffort) {
     parts.push(reasoningEffort)
   }
-  if (includeFast && isFastServiceTier(record.request_service_tier)) {
+  if (includeFast && record.billing_service_tier === 'ultrafast') {
+    parts.push('Ultrafast')
+  } else if (includeFast && isFastServiceTier(record.billing_service_tier || record.request_service_tier)) {
     parts.push('fast')
   }
   return parts.join(' ')
@@ -806,6 +808,10 @@ const detailGroups = computed<DetailGroup[]>(() => {
     ] },
     { title: t('用量与费用', 'Usage & cost'), fields: [
       { label: t('费用', 'Cost'), value: formatRecordCost(r) },
+      { label: t('请求档位', 'Requested tier'), value: textOrDash(r.request_service_tier) },
+      { label: t('实际档位', 'Delivered tier'), value: r.actual_service_tier || t('未报告', 'Not reported') },
+      { label: t('计费档位', 'Billed tier'), value: r.billing_service_tier || '—' },
+      { label: t('用户配额倍率', 'Quota multiplier'), value: '×' + (r.quota_multiplier ?? 1) },
       { label: t('总 Token', 'Total tokens'), value: formatInteger(r.total_tokens) },
       { label: t('输入 Token', 'Input tokens'), value: formatInteger(uncachedInputTokens(r)) },
       { label: t('输出 Token', 'Output tokens'), value: formatOutputWithTps(r) },

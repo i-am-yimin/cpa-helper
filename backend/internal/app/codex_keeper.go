@@ -1555,7 +1555,7 @@ func keeperQuotaWindowBounds(minStart, maxEnd time.Time, usage *keeperQuotaWindo
 func (a *App) keeperUsageRecordsInRange(ctx context.Context, start, end time.Time) ([]UsageRecord, error) {
 	rows, err := a.db.QueryContext(ctx, `SELECT id, CAST(timestamp AS TEXT), usage_username, api_key_description, provider, model, reasoning_effort, request_service_tier, endpoint, source,
 		source_account, request_id, auth, auth_index, latency_ms, ttft_ms, failed, input_tokens, output_tokens, cached_tokens,
-		cache_read_tokens, cache_creation_tokens, reasoning_tokens, total_tokens, cost_usd, COALESCE(base_cost_usd, cost_usd), unpriced, dedupe_key, raw_json
+		cache_read_tokens, cache_creation_tokens, reasoning_tokens, total_tokens, cost_usd, COALESCE(base_cost_usd, cost_usd), quota_multiplier, COALESCE(actual_service_tier, ''), COALESCE(billing_service_tier, ''), unpriced, dedupe_key, raw_json
 		FROM usage_records
 		WHERE timestamp >= ? AND timestamp < ?
 		ORDER BY timestamp`, dbTime(start), dbTime(end))
@@ -1663,12 +1663,24 @@ func addRecordToKeeperQuotaWindowUsage(usage *keeperQuotaWindowUsage, record Usa
 	usage.CachedTokens += record.CachedTokens
 	usage.ReasoningTokens += record.ReasoningTokens
 	usage.TotalTokens += usageAggregateTotalTokens(record)
-	amount, unpriced := recordCost(record, prices)
+	amount, unpriced := keeperRecordCost(record, prices)
 	if unpriced {
 		usage.UnpricedRecords++
 		return
 	}
 	usage.EstimatedCostUSD = mathRound(usage.EstimatedCostUSD+amount, 8)
+}
+
+func keeperRecordCost(record UsageRecord, prices map[[2]string]ModelPrice) (float64, bool) {
+	if record.CostStored {
+		if record.BaseCostStored {
+			return mathRound(record.BaseCostUSD, 8), record.Unpriced
+		}
+		// Records constructed by older callers have no base snapshot. Their
+		// stored cost is the historical raw price by definition.
+		return mathRound(record.CostUSD, 8), record.Unpriced
+	}
+	return calculateRecordBaseCost(record, prices)
 }
 
 func (a *App) updateKeeperSettings(w http.ResponseWriter, r *http.Request) error {

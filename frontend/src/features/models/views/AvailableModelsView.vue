@@ -95,6 +95,9 @@ function rateTiers(row: AvailableModel): RateTier[] {
   const tiers: RateTier[] = []
   const addTier = (key: string, label: string, prefix: RatePrefix, supportsFast = true) => {
     tiers.push({ key, label, prefix, multiplier: 1 })
+    if (price.ultrafast_enabled && !(prefix.startsWith('long_context_') && price.long_context_ultrafast_unsupported)) {
+      tiers.push({ key: `${key}-ultrafast`, label: `${label} · Ultrafast`, prefix, multiplier: price.ultrafast_multiplier })
+    }
     if (price.fast_enabled && supportsFast) tiers.push({ key: `${key}-fast`, label: `${label} · FAST`, prefix, multiplier: price.fast_multiplier })
   }
   addTier('base', price.off_peak_enabled ? t('常规 · 空闲', 'Standard · off-peak') : t('常规', 'Standard'), '')
@@ -113,12 +116,12 @@ function rateValue(row: AvailableModel, tier: RateTier, field: RateField): strin
   if (field === 'request') {
     if (modelBillingUnit(row) !== 'request') return '-'
     const value = tier.prefix === 'peak_' ? price.peak_request_usd ?? price.request_usd : price.request_usd
-    return value === null ? t('未定价', 'Unpriced') : formatUsdPerMtok(Number((value * tier.multiplier).toPrecision(12)))
+    return value === null ? t('未定价', 'Unpriced') : formatUsdPerMtok(Number((value * tier.multiplier * (price.quota_multiplier ?? 1)).toPrecision(12)))
   }
   if (modelBillingUnit(row) === 'request') return '-'
   const key = `${tier.prefix}${field}_usd_per_million` as keyof AvailableModelPrice
   const value = price[key]
-  return typeof value === 'number' ? formatUsdPerMtok(Number((value * tier.multiplier).toPrecision(12))) : '-'
+  return typeof value === 'number' ? formatUsdPerMtok(Number((value * tier.multiplier * (price.quota_multiplier ?? 1)).toPrecision(12))) : '-'
 }
 
 function goToApiKeys() {
@@ -262,6 +265,9 @@ onMounted(refresh)
                 <TableRow v-for="model in pagedModels" v-else :key="model.id">
                   <TableCell class="font-mono text-xs">
                     <span class="block truncate" :title="model.id">{{ model.id }}</span>
+                    <span v-if="model.price && (model.price.quota_multiplier ?? 1) !== 1" class="text-xs text-muted-foreground">
+                      {{ t('已含倍率', 'Includes multiplier') }} ×{{ model.price.quota_multiplier }}
+                    </span>
                   </TableCell>
                   <TableCell class="model-secondary-column"><span class="block truncate" :title="displayText(model.name)">{{ displayText(model.name) }}</span></TableCell>
                   <TableCell class="text-center">
@@ -362,8 +368,8 @@ onMounted(refresh)
 }
 
 .available-models-table :deep([data-slot="table-container"]) {
-  max-height: max(240px, calc(100dvh - 240px));
-  overflow: auto;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
 }
 
 .table-loading-overlay {

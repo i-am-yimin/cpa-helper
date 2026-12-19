@@ -4,9 +4,15 @@ export async function setTime(field: Locator, time: string) {
   const [hour, minute] = time.split(':')
   for (const [part, value] of [['hour', hour!], ['minute', minute!]]) {
     const segment = field.locator(`[data-reka-time-field-segment="${part}"]`)
-    await segment.click()
-    await segment.pressSequentially(value!)
-    await expect(segment).toHaveAttribute('aria-valuenow', String(Number(value)))
+    const target = String(Number(value))
+    // Enter only changed segments. Completing the hour auto-advances focus.
+    await expect(segment).toBeVisible()
+    if (await segment.getAttribute('aria-valuenow') !== target) {
+      await segment.focus()
+      await expect(segment).toBeFocused()
+      await segment.pressSequentially(value!, { delay: 50 })
+    }
+    await expect(segment).toHaveAttribute('aria-valuenow', target)
   }
 }
 

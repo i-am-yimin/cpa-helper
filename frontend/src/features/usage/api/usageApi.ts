@@ -114,3 +114,25 @@ export function getUsageOptions(
     end: filters.end,
   })
 }
+
+export interface BillingPreview {
+  records: number
+  next: number
+  items: {
+    user: string
+    model: string
+    tier?: string
+    unpriced: boolean
+    count: number
+    reason?: 'failed' | 'incomplete' | 'no_price'
+    original_usd: number | null
+    base_usd: number | null
+    multiplier: number | null
+    estimate_usd: number | null
+    delta_usd: number | null
+  }[]
+}
+
+export function getBillingPreview(filters: UsageFilters, after: number): Promise<BillingPreview> {
+  return apiClient.get<BillingPreview>('/usage/billing/preview', { ...filtersToParams(filters), after })
+}

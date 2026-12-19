@@ -217,3 +217,37 @@ func TestCPAConfigV8DoesNotFallbackOnAuthenticationErrors(t *testing.T) {
 		t.Fatal("authentication failure was mistaken for an old Core")
 	}
 }
+
+func TestCPAConfigGuardsWeightedRoutingWhenSchedulerLoaded(t *testing.T) {
+	revision := `"` + strings.Repeat("b", 64) + `"`
+	content := "routing: {strategy: round-robin}\n"
+	puts := 0
+	h, cookies := cpaManagementTestClient(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v8/management/plugins":
+			_, _ = io.WriteString(w, `{"plugins_enabled":true,"plugins":[{"id":"cpa-group-scheduler","registered":true,"effective_enabled":true}]}`)
+		case "/v8/management/config.yaml":
+			w.Header().Set("ETag", revision)
+			if r.Method == http.MethodPut {
+				puts++
+				data, _ := io.ReadAll(r.Body)
+				content = string(data)
+			}
+			_, _ = io.WriteString(w, content)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	weighted := "routing: {strategy: weighted-round-robin}\n"
+	payload := map[string]any{"content": weighted, "api_version": 8, "revision": revision}
+	requestJSONExpectStatus(t, h, http.MethodPut, "/api/settings/cpa-config", payload, cookies, http.StatusUnprocessableEntity)
+	if puts != 0 {
+		t.Fatal("incompatible change reached Core")
+	}
+	content = weighted
+	payload["content"] = weighted + "# existing conflict retained\n"
+	requestJSON(t, h, http.MethodPut, "/api/settings/cpa-config", payload, cookies, nil)
+	if puts != 1 || !strings.HasPrefix(content, weighted) {
+		t.Fatal("existing strategy was overwritten")
+	}
+}

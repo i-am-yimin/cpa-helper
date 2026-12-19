@@ -59,6 +59,10 @@ type UsageRecord struct {
 	ReasoningTokens     int
 	TotalTokens         int
 	CostUSD             float64
+	BaseCostStored      bool
+	ActualServiceTier   string
+	BillingServiceTier  string
+	QuotaMultiplier     float64
 	BaseCostUSD         float64
 	Unpriced            bool
 	CostStored          bool
@@ -117,6 +121,9 @@ func (a *App) handleUsage(w http.ResponseWriter, r *http.Request) error {
 		}
 		if !user.IsAdmin {
 			return forbiddenError("费用核算仅限管理员查看")
+		}
+		if len(parts) == 2 && parts[1] == "preview" {
+			return a.usageBillingPreview(w, r, filters)
 		}
 		if len(parts) == 2 && parts[1] == "export" {
 			return a.exportUsageBilling(w, r, filters)
@@ -713,7 +720,7 @@ func (a *App) pagedUsageRecords(ctx context.Context, filters UsageFilters, page,
 	args = append(args, pageSize, (page-1)*pageSize)
 	rows, err := a.db.QueryContext(ctx, `SELECT id, CAST(timestamp AS TEXT), usage_username, api_key_description, provider, model, reasoning_effort, request_service_tier, endpoint, source,
 		NULL, request_id, auth, auth_index, latency_ms, ttft_ms, failed, input_tokens, output_tokens, cached_tokens,
-		cache_read_tokens, cache_creation_tokens, reasoning_tokens, total_tokens, cost_usd, COALESCE(base_cost_usd, cost_usd), unpriced, '', '' FROM usage_records `+where+` ORDER BY timestamp DESC LIMIT ? OFFSET ?`, args...)
+		cache_read_tokens, cache_creation_tokens, reasoning_tokens, total_tokens, cost_usd, COALESCE(base_cost_usd, cost_usd), quota_multiplier, COALESCE(actual_service_tier, ''), COALESCE(billing_service_tier, ''), unpriced, '', '' FROM usage_records `+where+` ORDER BY timestamp DESC LIMIT ? OFFSET ?`, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -724,7 +731,7 @@ func (a *App) pagedUsageRecords(ctx context.Context, filters UsageFilters, page,
 func (a *App) getUsageRecord(ctx context.Context, id int) (UsageRecord, error) {
 	rows, err := a.db.QueryContext(ctx, `SELECT id, CAST(timestamp AS TEXT), usage_username, api_key_description, provider, model, reasoning_effort, request_service_tier, endpoint, source,
 		source_account, request_id, auth, auth_index, latency_ms, ttft_ms, failed, input_tokens, output_tokens, cached_tokens,
-		cache_read_tokens, cache_creation_tokens, reasoning_tokens, total_tokens, cost_usd, COALESCE(base_cost_usd, cost_usd), unpriced, dedupe_key, raw_json FROM usage_records WHERE id = ?`, id)
+		cache_read_tokens, cache_creation_tokens, reasoning_tokens, total_tokens, cost_usd, COALESCE(base_cost_usd, cost_usd), quota_multiplier, COALESCE(actual_service_tier, ''), COALESCE(billing_service_tier, ''), unpriced, dedupe_key, raw_json FROM usage_records WHERE id = ?`, id)
 	if err != nil {
 		return UsageRecord{}, err
 	}
@@ -791,7 +798,7 @@ func scanUsageRecords(rows *sql.Rows) ([]UsageRecord, error) {
 		var record UsageRecord
 		var timestamp, usageUsername, description, provider, model, reasoningEffort, requestServiceTier, endpoint, source, sourceAccount, requestID, auth, authIndex, latency sql.NullString
 		var latencyFloat, ttftFloat sql.NullFloat64
-		if err := rows.Scan(&record.ID, &timestamp, &usageUsername, &description, &provider, &model, &reasoningEffort, &requestServiceTier, &endpoint, &source, &sourceAccount, &requestID, &auth, &authIndex, &latencyFloat, &ttftFloat, &record.Failed, &record.InputTokens, &record.OutputTokens, &record.CachedTokens, &record.CacheReadTokens, &record.CacheCreationTokens, &record.ReasoningTokens, &record.TotalTokens, &record.CostUSD, &record.BaseCostUSD, &record.Unpriced, &record.DedupeKey, &record.RawJSON); err != nil {
+		if err := rows.Scan(&record.ID, &timestamp, &usageUsername, &description, &provider, &model, &reasoningEffort, &requestServiceTier, &endpoint, &source, &sourceAccount, &requestID, &auth, &authIndex, &latencyFloat, &ttftFloat, &record.Failed, &record.InputTokens, &record.OutputTokens, &record.CachedTokens, &record.CacheReadTokens, &record.CacheCreationTokens, &record.ReasoningTokens, &record.TotalTokens, &record.CostUSD, &record.BaseCostUSD, &record.QuotaMultiplier, &record.ActualServiceTier, &record.BillingServiceTier, &record.Unpriced, &record.DedupeKey, &record.RawJSON); err != nil {
 			return nil, err
 		}
 		_ = latency
@@ -813,6 +820,7 @@ func scanUsageRecords(rows *sql.Rows) ([]UsageRecord, error) {
 		record.LatencyMS = nullableFloat(latencyFloat)
 		record.TTFTMS = nullableFloat(ttftFloat)
 		record.CostStored = true
+		record.BaseCostStored = true
 		records = append(records, record)
 	}
 	return records, rows.Err()
@@ -878,6 +886,9 @@ func listItemFromRecord(record UsageRecord, users map[string]userInfo, redaction
 		"model":                 record.Model,
 		"reasoning_effort":      record.ReasoningEffort,
 		"request_service_tier":  record.RequestServiceTier,
+		"actual_service_tier":   record.ActualServiceTier,
+		"billing_service_tier":  record.BillingServiceTier,
+		"quota_multiplier":      record.QuotaMultiplier,
 		"endpoint":              record.Endpoint,
 		"source":                redactedUsageSource(record.Source, auth, redaction),
 		"request_id":            record.RequestID,
@@ -1324,7 +1335,9 @@ func (a *App) saveUsageMessage(ctx context.Context, raw []byte) (UsageRecord, bo
 	if err != nil {
 		return UsageRecord{}, false, err
 	}
-	costUSD, unpriced := calculateRecordCost(usageRecordFromNormalized(normalized), prices)
+	recordForPrice := usageRecordFromNormalized(normalized)
+	baseCostUSD, costUSD, quotaMultiplier, unpriced := calculateRecordPricing(recordForPrice, prices)
+	billingTier := billedServiceTier(recordForPrice, findMatchingPrice(prices, recordForPrice.Model))
 	tx, err := a.db.BeginTx(ctx, nil)
 	if err != nil {
 		return UsageRecord{}, false, err
@@ -1378,9 +1391,9 @@ func (a *App) saveUsageMessage(ctx context.Context, raw []byte) (UsageRecord, bo
 			created_at, timestamp, usage_username, api_key_description, provider, model, endpoint,
 			reasoning_effort, request_service_tier, source, source_key, source_account, request_id, auth, auth_index, latency_ms, ttft_ms, failed, input_tokens, output_tokens,
 			cached_tokens, cache_read_tokens, cache_creation_tokens, reasoning_tokens, total_tokens,
-			cost_usd, base_cost_usd, unpriced, dedupe_key, raw_json
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-	`, now, dbTime(normalized.Timestamp), usageUsername, description, normalized.Provider, normalized.Model, normalized.Endpoint, normalized.ReasoningEffort, normalized.RequestServiceTier, normalized.Source, sourceKey, normalized.SourceAccount, normalized.RequestID, normalized.Auth, normalized.AuthIndex, normalized.LatencyMS, normalized.TTFTMS, normalized.Failed, normalized.InputTokens, normalized.OutputTokens, normalized.CachedTokens, normalized.CacheReadTokens, normalized.CacheCreationTokens, normalized.ReasoningTokens, normalized.TotalTokens, costUSD, costUSD, unpriced, normalized.DedupeKey, normalized.RawJSON)
+			cost_usd, base_cost_usd, quota_multiplier, actual_service_tier, billing_service_tier, unpriced, dedupe_key, raw_json
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	`, now, dbTime(normalized.Timestamp), usageUsername, description, normalized.Provider, normalized.Model, normalized.Endpoint, normalized.ReasoningEffort, recordForPrice.RequestServiceTier, normalized.Source, sourceKey, normalized.SourceAccount, normalized.RequestID, normalized.Auth, normalized.AuthIndex, normalized.LatencyMS, normalized.TTFTMS, normalized.Failed, normalized.InputTokens, normalized.OutputTokens, normalized.CachedTokens, normalized.CacheReadTokens, normalized.CacheCreationTokens, normalized.ReasoningTokens, normalized.TotalTokens, costUSD, baseCostUSD, quotaMultiplier, recordForPrice.ActualServiceTier, billingTier, unpriced, normalized.DedupeKey, normalized.RawJSON)
 	if err != nil {
 		return UsageRecord{}, false, err
 	}
@@ -1406,7 +1419,7 @@ func (a *App) saveUsageMessage(ctx context.Context, raw []byte) (UsageRecord, bo
 func (a *App) usageRecordByDedupe(ctx context.Context, dedupeKey string) (UsageRecord, error) {
 	rows, err := a.db.QueryContext(ctx, `SELECT id, CAST(timestamp AS TEXT), usage_username, api_key_description, provider, model, reasoning_effort, request_service_tier, endpoint, source,
 		source_account, request_id, auth, auth_index, latency_ms, ttft_ms, failed, input_tokens, output_tokens, cached_tokens,
-		cache_read_tokens, cache_creation_tokens, reasoning_tokens, total_tokens, cost_usd, COALESCE(base_cost_usd, cost_usd), unpriced, dedupe_key, raw_json FROM usage_records WHERE dedupe_key = ?`, dedupeKey)
+		cache_read_tokens, cache_creation_tokens, reasoning_tokens, total_tokens, cost_usd, COALESCE(base_cost_usd, cost_usd), quota_multiplier, COALESCE(actual_service_tier, ''), COALESCE(billing_service_tier, ''), unpriced, dedupe_key, raw_json FROM usage_records WHERE dedupe_key = ?`, dedupeKey)
 	if err != nil {
 		return UsageRecord{}, err
 	}
@@ -1449,7 +1462,16 @@ type normalizedUsage struct {
 }
 
 func usageRecordFromNormalized(normalized normalizedUsage) UsageRecord {
+	request, actual := serviceTiers(normalized.RawJSON)
+	// A nested service_tier discovered in a response is not caller intent.
+	if normalized.RawJSON != "" && request == "" && normalizedTier(valueOr(normalized.RequestServiceTier, "")) == "ultrafast" {
+		normalized.RequestServiceTier = nil
+	} else if request != "" {
+		normalized.RequestServiceTier = &request
+	}
 	return UsageRecord{
+		RawJSON:             normalized.RawJSON,
+		ActualServiceTier:   actual,
 		Timestamp:           normalized.Timestamp,
 		Provider:            normalized.Provider,
 		Model:               normalized.Model,

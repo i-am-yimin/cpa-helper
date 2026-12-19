@@ -14,6 +14,7 @@ import { Spinner } from '@/components/ui/spinner'
 import { Switch } from '@/components/ui/switch'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { Textarea } from '@/components/ui/textarea'
+import { getGroupSchedulerStatus } from '@/features/codex-keeper/api/codexKeeperApi'
 import { getCPAConfig, updateCPAConfig } from '@/features/settings/api/settingsApi'
 import { useI18n } from '@/shared/i18n'
 import { cpaConfigFields, cpaConfigSections } from './cpaConfigFields'
@@ -23,6 +24,9 @@ import { cpaConfigPath } from './cpaConfigPaths'
 type ConfigValue = string | boolean
 
 const { errorText, t } = useI18n()
+const schedulerLoaded = ref(false)
+const schedulerConfigured = ref(false)
+const groupRouting = computed(() => schedulerLoaded.value || schedulerConfigured.value)
 const isLoading = ref(false)
 const isLoaded = ref(false)
 const loadError = ref('')
@@ -120,6 +124,7 @@ function applyContent(content: string) {
     throw new Error(error.message)
   }
   const parsed = document.toJS()
+  schedulerConfigured.value = parsed?.plugins?.enabled === true && parsed.plugins.configs?.['cpa-group-scheduler']?.enabled === true
   const nextBaseline: Record<string, ConfigValue> = {}
   for (const field of cpaConfigFields) {
     const value = readFieldValue(parsed, field)
@@ -220,6 +225,12 @@ function composedContent(): string {
   if (resultError) {
     throw new Error(resultError)
   }
+  const draft = document.toJS()
+  const weighted = String(draft?.routing?.strategy ?? '').trim().toLowerCase() === 'weighted-round-robin'
+  const configured = draft?.plugins?.enabled === true && draft.plugins.configs?.['cpa-group-scheduler']?.enabled === true
+  if (weighted && (groupRouting.value || configured) && (valueBaseline.value['routing-strategy'] !== 'weighted-round-robin' || (configured && !schedulerConfigured.value))) {
+    throw new Error(t('分组调度插件不支持加权轮询，请选择轮询或优先填满', 'Group scheduling requires round robin or fill first.'))
+  }
   return content
 }
 
@@ -227,7 +238,8 @@ async function loadConfig() {
   isLoading.value = true
   loadError.value = ''
   try {
-    const response = await getCPAConfig()
+    const [response, status] = await Promise.all([getCPAConfig(), getGroupSchedulerStatus().catch(() => null)])
+    schedulerLoaded.value = status?.loaded === true || status?.phase === 'ready'
     apiVersion.value = response.api_version ?? 0
     revision.value = response.revision ?? ''
     applyContent(response.content)
@@ -352,7 +364,10 @@ onMounted(loadConfig)
                     <SelectTrigger :id="`cpa-config-${field.key}`"><SelectValue /></SelectTrigger>
                     <SelectContent>
                       <SelectGroup>
-                        <SelectItem v-for="option in field.options" :key="option.value" :value="option.value">
+                        <SelectItem
+                          v-for="option in field.options" :key="option.value" :value="option.value"
+                          :disabled="groupRouting && option.value === 'weighted-round-robin'"
+                        >
                           {{ t(option.labelZH, option.labelEN) }}
                         </SelectItem>
                       </SelectGroup>
@@ -374,6 +389,11 @@ onMounted(loadConfig)
                     :placeholder="field.placeholder"
                     @update:model-value="updateScalar(field, $event)"
                   />
+                  <FieldDescription v-if="field.key === 'routing-strategy' && groupRouting" role="status">
+                    {{ values[field.key] === 'weighted-round-robin'
+                      ? t('当前加权轮询与分组调度插件冲突。原配置已保留，请手动选择轮询或优先填满。', 'Weighted round robin conflicts with the group scheduler. The saved setting is unchanged. Choose round robin or fill first.')
+                      : t('分组调度插件不支持加权轮询。', 'The group scheduler does not support weighted round robin.') }}
+                  </FieldDescription>
                   <FieldDescription v-if="fieldDescription(field)">{{ fieldDescription(field) }}</FieldDescription>
                 </Field>
               </template>

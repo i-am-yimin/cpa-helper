@@ -14,7 +14,7 @@ var postgresMigrationFilenamePattern = regexp.MustCompile(`^(\d{12})_[^/]+\.sql$
 
 // PostgreSQLBaselineVersion is also the schema understood by the atomic SQLite importer.
 // Regenerate the import baseline/manifest when advancing the current schema.
-const PostgreSQLBaselineVersion int64 = 202612190005
+const PostgreSQLBaselineVersion int64 = 202612190006
 
 // PostgreSQLTables is the baseline's dependency order. Keep it in sync with both
 // schemas; the importer refuses missing/extra tables or columns.
@@ -24,7 +24,7 @@ var PostgreSQLTables = []string{"app_settings", "codex_keeper_auth_states", "cod
 // already shipped migration or duplicating the historical schema snapshot.
 func PostgresImportSchema() ([]byte, error) {
 	var schema bytes.Buffer
-	for _, name := range []string{"postgres/202609280001_baseline.sql", "postgres/202611080001_antigravity_group_policies.sql", "postgres/202611090001_codex_quota_policies.sql", "postgres/202612160001_oidc_link_requests.sql", "postgres/202612190001_keeper_window_rollup.sql", "postgres/202612190002_keeper_disabled_sources.sql", "postgres/202612190003_exchange_rate.sql", "postgres/202612190004_usage_base_cost.sql", "postgres/202612190005_upstream_usage.sql"} {
+	for _, name := range []string{"postgres/202609280001_baseline.sql", "postgres/202611080001_antigravity_group_policies.sql", "postgres/202611090001_codex_quota_policies.sql", "postgres/202612160001_oidc_link_requests.sql", "postgres/202612190001_keeper_window_rollup.sql", "postgres/202612190002_keeper_disabled_sources.sql", "postgres/202612190003_exchange_rate.sql", "postgres/202612190004_usage_base_cost.sql", "postgres/202612190005_upstream_usage.sql", "postgres/202612190006_model_price_ultrafast.sql"} {
 		data, err := PostgresFS.ReadFile(name)
 		if err != nil {
 			return nil, err

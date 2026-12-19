@@ -1,9 +1,11 @@
 import { existsSync } from 'node:fs'
+import { join } from 'node:path'
 import { defineConfig } from '@playwright/test'
 
 const windowsChromePath = 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe'
+const localChromePath = process.env.LOCALAPPDATA && join(process.env.LOCALAPPDATA, 'Google', 'Chrome', 'Application', 'chrome.exe')
 const executablePath = process.env.CPA_HELPER_CHROME_PATH
-  || (existsSync(windowsChromePath) ? windowsChromePath : undefined)
+  || [windowsChromePath, localChromePath].find(path => path && existsSync(path))
 
 export default defineConfig({
   testDir: './tests/e2e',

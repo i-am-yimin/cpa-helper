@@ -1,0 +1,14 @@
+-- +goose Up
+ALTER TABLE model_prices ADD COLUMN ultrafast_enabled INTEGER NOT NULL DEFAULT 0 CHECK (ultrafast_enabled IN (0, 1));
+ALTER TABLE model_prices ADD COLUMN ultrafast_multiplier REAL NOT NULL DEFAULT 1 CHECK (ultrafast_multiplier > 0);
+ALTER TABLE model_prices ADD COLUMN long_context_ultrafast_unsupported INTEGER NOT NULL DEFAULT 0 CHECK (long_context_ultrafast_unsupported IN (0, 1));
+
+ALTER TABLE usage_records ADD COLUMN actual_service_tier TEXT;
+ALTER TABLE usage_records ADD COLUMN billing_service_tier TEXT;
+
+-- +goose Down
+ALTER TABLE usage_records DROP COLUMN billing_service_tier;
+ALTER TABLE usage_records DROP COLUMN actual_service_tier;
+ALTER TABLE model_prices DROP COLUMN long_context_ultrafast_unsupported;
+ALTER TABLE model_prices DROP COLUMN ultrafast_multiplier;
+ALTER TABLE model_prices DROP COLUMN ultrafast_enabled;

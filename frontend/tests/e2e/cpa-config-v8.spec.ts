@@ -17,7 +17,7 @@ routing: {retry: {request-retry: 0}}
 plugins: {enabled: false, configs: {custom: {untouched: true}}}
 `
 
-async function mockConfig(page: Page, version = 8, fail = false) {
+async function mockConfig(page: Page, version = 8, fail = false, scheduler = false) {
   let content = version === 8 ? nativeYAML : 'host: ""\nport: 18316\napi-keys: [legacy-client]\n'
   const writes: { content: string, api_version: number, revision: string }[] = []
   await page.addInitScript(() => localStorage.setItem('cpa-helper-language', 'zh'))
@@ -36,6 +36,7 @@ async function mockConfig(page: Page, version = 8, fail = false) {
       worker_threads: 8, conditional_refresh_interval_seconds: 30, account_refresh_cache_minutes: 10, dry_run: true,
       enable_credential_websockets: false, auto_start_daemon: false, priority_rules: [], next_run_times: [],
     } })
+    if (path === '/api/upstreams/group-scheduler') return route.fulfill({ json: { loaded: scheduler, phase: scheduler ? 'ready' : 'missing' } })
     if (path === '/api/settings/cpa-config') {
       if (route.request().method() === 'PUT') {
         writes.push(route.request().postDataJSON())
@@ -151,3 +152,17 @@ test('V8 upstream editing preserves untouched empty overrides and refreshes the 
   await expect.poll(() => writes.length).toBe(2)
   expect(writes[1].revision).toBe(`"${'b'.repeat(64)}"`)
 })
+
+for (const loaded of [true, false]) {
+  test('weighted routing respects group scheduler status ' + loaded, async ({ page }) => {
+    await mockConfig(page, 8, false, loaded)
+    await page.getByRole('tab', { name: '配额、路由与流式' }).click()
+    await page.locator('#cpa-config-routing-strategy').click()
+    const weighted = page.getByRole('option', { name: '加权轮询' })
+    if (loaded) {
+      await expect(weighted).toBeDisabled()
+      await expect(page.getByText('分组调度插件不支持加权轮询。', { exact: true })).toBeVisible()
+    } else await expect(weighted).toBeEnabled()
+    await expect(page.getByRole('option', { name: '优先填满' })).toBeEnabled()
+  })
+}

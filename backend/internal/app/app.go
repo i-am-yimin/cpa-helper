@@ -338,6 +338,8 @@ func (a *App) Routes() http.Handler {
 	mux.HandleFunc("/api/settings/tutorials", a.wrap(a.handleTutorialManagement))
 	mux.HandleFunc("/api/settings/tutorials/", a.wrap(a.handleTutorialManagement))
 	mux.HandleFunc("/api/settings/cpa-config", a.wrap(a.handleCPAConfig))
+	mux.HandleFunc("/api/settings/cpa-flow-control", a.wrap(a.handleCPAFlowControl))
+	mux.HandleFunc("/api/settings/cpa-flow-control/", a.wrap(a.handleCPAFlowControl))
 	mux.HandleFunc("/api/collector/status", a.wrap(a.handleCollectorStatus))
 	mux.HandleFunc("/api/usage/", a.wrap(a.handleUsage))
 	mux.HandleFunc("/api/exchange-rate", a.wrap(a.handleExchangeRate))

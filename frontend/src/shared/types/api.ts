@@ -714,6 +714,9 @@ export interface UsageRecordListItem {
   model: string | null
   reasoning_effort: string | null
   request_service_tier: string | null
+  actual_service_tier?: string
+  billing_service_tier?: string
+  quota_multiplier?: number
   endpoint: string | null
   source: string | null
   request_id: string | null
@@ -757,6 +760,10 @@ export interface ModelPrice {
   request_usd: number | null
   fast_enabled: boolean
   fast_multiplier: number
+  quota_multiplier: number
+  ultrafast_enabled: boolean
+  ultrafast_multiplier: number
+  long_context_ultrafast_unsupported: boolean
   long_context_enabled: boolean
   long_context_threshold_tokens: number
   long_context_input_usd_per_million: number
@@ -792,6 +799,10 @@ export interface ModelPricePayload {
   request_usd: number | null
   fast_enabled: boolean
   fast_multiplier: number
+  quota_multiplier: number
+  ultrafast_enabled: boolean
+  ultrafast_multiplier: number
+  long_context_ultrafast_unsupported: boolean
   long_context_enabled: boolean
   long_context_threshold_tokens: number
   long_context_input_usd_per_million: number
@@ -940,6 +951,10 @@ export interface AvailableModelPrice {
   request_usd: number | null
   fast_enabled: boolean
   fast_multiplier: number
+  quota_multiplier: number
+  ultrafast_enabled: boolean
+  ultrafast_multiplier: number
+  long_context_ultrafast_unsupported: boolean
   long_context_enabled: boolean
   long_context_threshold_tokens: number
   long_context_input_usd_per_million: number

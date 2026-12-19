@@ -94,7 +94,7 @@ Admins can create or disable regular accounts, manage nicknames, roles and enabl
 
 **Model pricing**
 
-Compare CPA's currently available models with the local price catalog, quickly price missing models, and recalculate historical request costs using the latest configured prices.
+Compare CPA's currently available models with the local price catalog, quickly price missing models, and review recorded request costs.
 
 ![Model pricing](pictures/模型价格.png)
 
@@ -359,7 +359,10 @@ Use the System Settings page to configure:
 
 - The Model Pricing page shows CPA's currently available models alongside the local price catalog so missing prices are easy to find.
 - Token models store input, output, cache read and cache write prices as USD per million tokens. Models whose name contains `image` use a fixed USD price per successful request; if that per-request price is missing, the model is treated as unpriced.
-- Usage-history pages recalculate displayed costs with the current price catalog; already written balance charge records keep the amount calculated at the time and are not retroactively repriced.
+- Set a per-model quota multiplier for new charges. The billed amount is the delivered tier cost times the multiplier (default 1, 0 for free). Unpriced requests remain unpriced. Upstream totals use the base cost.
+- Ultrafast pricing requires both an explicit request and confirmed delivery. A downgrade uses the delivered FAST rate if enabled, or the standard rate. Missing delivery evidence and automatic upgrades never trigger an Ultrafast premium.
+- Administrators can open **Preview costs** in Cost Accounting to estimate retained requests at current prices in batches of up to 500. The preview leaves bills, quotas, balances and ledgers unchanged.
+- Usage history uses the recorded charge when available. Later price changes leave posted costs, balances and ledger entries unchanged.
 - Model prices sync from `https://models.dev/api.json`. Prices are already USD per million tokens; `cache_read` and `cache_write` map to cache read and creation rates. Missing cache rates use the regular input rate; explicit zero prices remain free. Configure the synchronization proxy from the Model Pricing page if models.dev is unreachable; existing proxy settings are retained.
 - Same-name offerings prefer the original provider, with a deterministic provider-ID fallback. Manual prices take precedence regardless of provider. Sync preserves existing FAST, peak/off-peak and long-context settings, as well as old prices absent from the new catalog. Legacy imports are shown as **Legacy sync** until replaced by a models.dev price.
 - New prices can import a single `cost.tiers` context tier using its actual threshold (`context_over_200k` is only a fallback when `tiers` is absent). Models with multiple context tiers are skipped instead of flattening distinct rates; their existing local prices remain unchanged. Image models still require a manually configured per-request price. Empty or invalid catalogs leave the price library unchanged.
