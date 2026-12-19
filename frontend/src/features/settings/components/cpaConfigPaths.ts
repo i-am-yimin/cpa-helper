@@ -1,12 +1,17 @@
 import type { CPAConfigFieldDefinition } from './cpaConfigFields'
 
-// Canonical paths from CPA-Core-LTS v1-lts-0.1.2 internal/config/config_v8.go.
+// Canonical paths verified against CPA-Core-LTS v1-lts-0.2.0 config_v8.go.
 // Longest/specific prefixes must precede containers. Legacy is kept only for
 // older Core instances during a staged rollout, never mixed into a V8 document.
 const v8Paths: Record<string, string> = {
   host: 'server.host',
+  'github-token': 'server.github-token',
   port: 'server.port',
+  'max-request-body-bytes': 'server.max-request-body-bytes',
   tls: 'server.tls',
+  'kv-store': 'server.kv-store',
+  'response-compression': 'server.response-compression',
+  'save-cooldown-status': 'routing.cooldown.save-cooldown-status',
   'commercial-mode': 'server.commercial-mode',
   'remote-management': 'management',
   'api-keys': 'access.api-keys',
@@ -19,6 +24,7 @@ const v8Paths: Record<string, string> = {
   'disable-cooling': 'routing.cooldown.disable-cooling',
   'transient-error-cooldown-seconds': 'routing.cooldown.transient-error-cooldown-seconds',
   'proxy-url': 'requests.proxy-url',
+  'tls-handshake-timeout-seconds': 'requests.tls-handshake-timeout-seconds',
   'passthrough-headers': 'requests.passthrough-headers',
   streaming: 'requests.streaming',
   'nonstream-keepalive-interval': 'requests.nonstream-keepalive-interval',
@@ -42,7 +48,7 @@ const v8Paths: Record<string, string> = {
   'codex.abnormal-reasoning-retry': 'upstream.codex.abnormal-reasoning-retry',
 }
 
-export function cpaConfigPath(field: CPAConfigFieldDefinition, apiVersion: number): string[] {
+export function cpaConfigPath(field: Pick<CPAConfigFieldDefinition, 'path'>, apiVersion: number): string[] {
   if (apiVersion !== 8) return field.path
   const path = field.path.join('.')
   for (const [legacy, current] of Object.entries(v8Paths)) {

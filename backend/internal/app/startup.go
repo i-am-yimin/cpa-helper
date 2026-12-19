@@ -290,6 +290,15 @@ func requireSchemaShape(ctx context.Context, db *database.DB) error {
 		{"user_card_shop_tags", "tag"},
 		{"antigravity_group_policies", "model_patterns"},
 		{"codex_quota_policies", "policy_json"},
+		{"proxy_servers", "url"},
+		{"resource_groups", "name"},
+		{"resource_group_users", "group_id"},
+		{"resource_group_upstreams", "credential_id"},
+		{"resource_group_auth_files", "auth_file"},
+		{"codex_keeper_cooldowns", "cooldown_until"},
+		{"user_tags", "name"},
+		{"resource_tags", "name"},
+		{"authorization_policies", "effect"},
 	}
 	for _, item := range required {
 		ok, err := columnExists(ctx, db, item.table, item.column)

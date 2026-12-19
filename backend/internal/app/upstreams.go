@@ -457,6 +457,7 @@ func (a *App) getUpstreamSection(w http.ResponseWriter, r *http.Request, section
 	if err != nil {
 		return err
 	}
+	a.rememberProxies(r.Context(), items)
 	writeJSON(w, http.StatusOK, map[string]any{"items": items})
 	return nil
 }
@@ -533,6 +534,7 @@ func (a *App) replaceUpstreamSection(w http.ResponseWriter, r *http.Request, sec
 	if err != nil {
 		return err
 	}
+	a.rememberProxies(r.Context(), items)
 	writeJSON(w, http.StatusOK, map[string]string{"status": "updated"})
 	return nil
 }

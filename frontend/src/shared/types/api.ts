@@ -223,6 +223,7 @@ export interface CodexKeeperPriorityRule {
 }
 
 export interface CodexKeeperSettings {
+	reset_credit_lead_minutes: number
   cliaproxy_url: string
   management_key_set: boolean
   schedule_cron: string
@@ -241,6 +242,7 @@ export interface CodexKeeperSettings {
 }
 
 export interface CodexKeeperSettingsUpdatePayload {
+	reset_credit_lead_minutes?: number
   schedule_cron?: string
   quota_threshold?: number
   usage_timeout_seconds?: number
@@ -380,6 +382,11 @@ export interface CodexKeeperAccount {
   last_checked_at: string | null
   last_healthy_at: string | null
   reset_credits: CodexKeeperResetCredits | null
+	 cooldown_until?: string | null
+	 cooldown_started_at?: string | null
+	 cooldown_reason?: string | null
+	 cooldown_status_code?: number | null
+	 cooldown_keyword?: string | null
 }
 
 export interface CodexQuotaRule {

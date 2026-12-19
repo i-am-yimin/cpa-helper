@@ -93,6 +93,24 @@ export const router = createRouter({
           meta: { requiresAdmin: true },
         },
         {
+          path: 'admin/proxies',
+          name: 'admin-proxies',
+          component: () => import('@/features/proxies/ProxyManagementView.vue'),
+          meta: { requiresAdmin: true },
+        },
+        {
+          path: 'admin/groups',
+          name: 'admin-groups',
+          component: () => import('@/features/groups/views/ResourceGroupsView.vue'),
+          meta: { requiresAdmin: true },
+        },
+        {
+          path: 'admin/access',
+          name: 'admin-access',
+          component: () => import('@/features/access/views/AccessPoliciesView.vue'),
+          meta: { requiresAdmin: true },
+        },
+        {
           path: 'admin/pricing',
           name: 'admin-pricing',
           component: () => import('@/features/pricing/views/ModelPricesView.vue'),

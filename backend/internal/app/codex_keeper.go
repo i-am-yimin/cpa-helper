@@ -94,18 +94,20 @@ type keeperPriorityRule struct {
 }
 
 type keeperSettingsUpdateRequest struct {
-	ScheduleCron                      *string              `json:"schedule_cron"`
-	QuotaThreshold                    *int                 `json:"quota_threshold"`
-	UsageTimeoutSeconds               *int                 `json:"usage_timeout_seconds"`
-	CPATimeoutSeconds                 *int                 `json:"cpa_timeout_seconds"`
-	MaxRetries                        *int                 `json:"max_retries"`
-	WorkerThreads                     *int                 `json:"worker_threads"`
-	ConditionalRefreshIntervalSeconds *int                 `json:"conditional_refresh_interval_seconds"`
-	AccountRefreshCacheMinutes        *int                 `json:"account_refresh_cache_minutes"`
-	DryRun                            *bool                `json:"dry_run"`
-	EnableCredentialWebsockets        *bool                `json:"enable_credential_websockets"`
-	AutoStartDaemon                   *bool                `json:"auto_start_daemon"`
-	PriorityRules                     []keeperPriorityRule `json:"priority_rules"`
+	ResetCreditLeadMinutes            *int                  `json:"reset_credit_lead_minutes"`
+	ScheduleCron                      *string               `json:"schedule_cron"`
+	QuotaThreshold                    *int                  `json:"quota_threshold"`
+	UsageTimeoutSeconds               *int                  `json:"usage_timeout_seconds"`
+	CPATimeoutSeconds                 *int                  `json:"cpa_timeout_seconds"`
+	MaxRetries                        *int                  `json:"max_retries"`
+	WorkerThreads                     *int                  `json:"worker_threads"`
+	ConditionalRefreshIntervalSeconds *int                  `json:"conditional_refresh_interval_seconds"`
+	AccountRefreshCacheMinutes        *int                  `json:"account_refresh_cache_minutes"`
+	DryRun                            *bool                 `json:"dry_run"`
+	EnableCredentialWebsockets        *bool                 `json:"enable_credential_websockets"`
+	AutoStartDaemon                   *bool                 `json:"auto_start_daemon"`
+	PriorityRules                     []keeperPriorityRule  `json:"priority_rules"`
+	CooldownRules                     *[]KeeperCooldownRule `json:"cooldown_rules"`
 }
 
 type keeperCronPreviewRequest struct {
@@ -130,13 +132,17 @@ type keeperOAuthStartResponse struct {
 }
 
 type keeperOAuthStartRequest struct {
+	ProxyURL  string `json:"proxy_url"`
 	Provider  string `json:"provider"`
 	ProjectID string `json:"project_id"`
+	GroupIDs  []int  `json:"group_ids"`
 }
 
 type keeperOAuthStatusResponse struct {
-	Status string `json:"status"`
-	Error  string `json:"error,omitempty"`
+	Status         string `json:"status"`
+	Error          string `json:"error,omitempty"`
+	AuthID         string `json:"auth_id,omitempty"`
+	GroupSyncError string `json:"group_sync_error,omitempty"`
 }
 
 type keeperOAuthCallbackRequest struct {
@@ -182,6 +188,11 @@ type keeperAccount struct {
 	LatestAction           *string        `json:"latest_action"`
 	LastCheckedAt          *time.Time     `json:"last_checked_at"`
 	LastHealthyAt          *time.Time     `json:"last_healthy_at"`
+	CooldownUntil          *time.Time     `json:"cooldown_until,omitempty"`
+	CooldownStartedAt      *time.Time     `json:"cooldown_started_at,omitempty"`
+	CooldownReason         *string        `json:"cooldown_reason,omitempty"`
+	CooldownStatusCode     *int           `json:"cooldown_status_code,omitempty"`
+	CooldownKeyword        *string        `json:"cooldown_keyword,omitempty"`
 }
 
 type keeperAccountResponse struct {
@@ -226,6 +237,11 @@ type keeperAccountResponse struct {
 	LastCheckedAt          *string                         `json:"last_checked_at"`
 	LastHealthyAt          *string                         `json:"last_healthy_at"`
 	ResetCredits           *keeperResetCreditsResponse     `json:"reset_credits"`
+	CooldownUntil          *string                         `json:"cooldown_until,omitempty"`
+	CooldownStartedAt      *string                         `json:"cooldown_started_at,omitempty"`
+	CooldownReason         *string                         `json:"cooldown_reason,omitempty"`
+	CooldownStatusCode     *int                            `json:"cooldown_status_code,omitempty"`
+	CooldownKeyword        *string                         `json:"cooldown_keyword,omitempty"`
 }
 
 type keeperQuotaWindowUsageResponse struct {
@@ -1319,11 +1335,16 @@ func keeperSettingsResponse(cfg AppConfig) map[string]any {
 		normalized = cfg.CodexKeeper.ScheduleCron
 		times = []time.Time{}
 	}
+	cooldownRules := cfg.CodexKeeper.CooldownRules
+	if cooldownRules == nil {
+		cooldownRules = []KeeperCooldownRule{}
+	}
 	return map[string]any{
 		"cliaproxy_url":                        cfg.Collector.CLIProxyURL,
 		"management_key_set":                   strings.TrimSpace(cfg.Collector.ManagementKey) != "",
 		"schedule_cron":                        normalized,
 		"next_run_times":                       apiDateTimes(times),
+		"reset_credit_lead_minutes":            cfg.CodexKeeper.ResetCreditLeadMinutes,
 		"quota_threshold":                      cfg.CodexKeeper.QuotaThreshold,
 		"usage_timeout_seconds":                cfg.CodexKeeper.UsageTimeoutSeconds,
 		"cpa_timeout_seconds":                  cfg.CodexKeeper.CPATimeoutSeconds,
@@ -1335,6 +1356,7 @@ func keeperSettingsResponse(cfg AppConfig) map[string]any {
 		"enable_credential_websockets":         cfg.CodexKeeper.EnableCredentialWebsockets,
 		"auto_start_daemon":                    cfg.CodexKeeper.AutoStartDaemon,
 		"priority_rules":                       sortedPriorityRules(cfg.CodexKeeperPriorityRule),
+		"cooldown_rules":                       cooldownRules,
 	}
 }
 
@@ -1385,6 +1407,11 @@ func (a *App) keeperAccountResponses(accounts []keeperAccount, windowUsages map[
 			LastCheckedAt:          apiDateTimePtr(account.LastCheckedAt),
 			LastHealthyAt:          apiDateTimePtr(account.LastHealthyAt),
 			ResetCredits:           keeperResetCreditsForAccount(a, account),
+			CooldownUntil:          apiDateTimePtr(account.CooldownUntil),
+			CooldownStartedAt:      apiDateTimePtr(account.CooldownStartedAt),
+			CooldownReason:         account.CooldownReason,
+			CooldownStatusCode:     account.CooldownStatusCode,
+			CooldownKeyword:        account.CooldownKeyword,
 		})
 	}
 	return responses
@@ -1692,6 +1719,12 @@ func (a *App) updateKeeperSettings(w http.ResponseWriter, r *http.Request) error
 	if err != nil {
 		return err
 	}
+	if payload.ResetCreditLeadMinutes != nil {
+		if *payload.ResetCreditLeadMinutes < 0 || *payload.ResetCreditLeadMinutes > maxCreditLeadMinutes {
+			return validationError("reset_credit_lead_minutes 必须在 0 到 10080 之间")
+		}
+		cfg.CodexKeeper.ResetCreditLeadMinutes = *payload.ResetCreditLeadMinutes
+	}
 	if payload.ScheduleCron != nil {
 		_, normalized, err := nextRunTimes(*payload.ScheduleCron, 5, time.Now())
 		if err != nil {
@@ -1763,6 +1796,13 @@ func (a *App) updateKeeperSettings(w http.ResponseWriter, r *http.Request) error
 			rules[key] = item.Priority
 		}
 		cfg.CodexKeeperPriorityRule = normalizePriorityRules(rules)
+	}
+	if payload.CooldownRules != nil {
+		rules, err := validateKeeperCooldownRules(*payload.CooldownRules)
+		if err != nil {
+			return err
+		}
+		cfg.CodexKeeper.CooldownRules = rules
 	}
 	if err := a.saveConfig(r.Context(), cfg); err != nil {
 		return err
@@ -2965,7 +3005,9 @@ func (a *App) listKeeperRemoteAuthFiles(ctx context.Context, cfg AppConfig) ([]m
 	if err := json.Unmarshal(payload, &raw); err != nil {
 		return nil, validationError("读取认证文件失败：响应不是有效 JSON")
 	}
-	return extractKeeperObjects(raw, []string{"files", "items", "data", "value"}), nil
+	items := extractKeeperObjects(raw, []string{"files", "items", "data", "value"})
+	a.rememberProxies(ctx, items)
+	return items, nil
 }
 
 func (a *App) listKeeperRemoteAuthFileModels(ctx context.Context, cfg AppConfig, name string) ([]map[string]any, error) {
@@ -3023,6 +3065,34 @@ type keeperAuthFileEditorDetail struct {
 	InvalidReason string         `json:"invalid_reason,omitempty"`
 }
 
+func keeperApplyUploadOverrides(content []byte, overrides map[string]any) ([]byte, error) {
+	if len(overrides) == 0 {
+		return content, nil
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(content, &fields); err != nil || fields == nil {
+		return nil, validationError("认证文件必须是 JSON 对象")
+	}
+	for key, value := range overrides {
+		if key == "proxy_url" {
+			delete(fields, "proxy-url")
+		}
+		encoded, err := json.Marshal(value)
+		if err != nil {
+			return nil, validationError("认证文件字段无效")
+		}
+		fields[key] = encoded
+	}
+	prepared, err := json.Marshal(fields)
+	if err != nil {
+		return nil, validationError("无法生成认证文件")
+	}
+	if len(prepared) > keeperMaxAuthFileSize {
+		return nil, validationError("填写字段后的认证文件大小不能超过 10 MB")
+	}
+	return prepared, nil
+}
+
 func (a *App) startKeeperOAuth(w http.ResponseWriter, r *http.Request) error {
 	request := keeperOAuthStartRequest{Provider: "codex"}
 	if r.Body != nil && r.ContentLength != 0 {
@@ -3042,21 +3112,44 @@ func (a *App) startKeeperOAuth(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
+	oauthGroupIDs := []int{}
+	oauthKnownFiles := []string{}
+	if len(request.GroupIDs) > 0 {
+		oauthGroupIDs, err = a.validateResourceGroupIDs(r.Context(), request.GroupIDs)
+		if err != nil {
+			return err
+		}
+		files, listErr := a.listKeeperRemoteAuthFiles(r.Context(), cfg)
+		if listErr == nil {
+			for name := range keeperRemoteAuthFilesByName(files) {
+				oauthKnownFiles = append(oauthKnownFiles, name)
+			}
+		}
+	}
+	method := http.MethodGet
+	legacyPath := "/v0/management/" + endpoint
+	var body any
+	if request.ProxyURL != "" {
+		method = http.MethodPost
+		legacyPath = ""
+		body = map[string]string{"proxy_url": request.ProxyURL}
+	}
 	query := url.Values{}
+	query.Set("provider", provider)
 	if keeperOAuthSupportsWebUI(provider) {
 		query.Set("is_webui", "true")
 	}
 	if provider == "gemini-cli" && request.ProjectID != "" {
 		query.Set("project_id", request.ProjectID)
 	}
-	_, payload, err := a.keeperRequest(
+	_, payload, err := a.keeperCompatibleRequest(
 		r.Context(),
 		cfg,
-		http.MethodGet,
-		"/v0/management/"+endpoint,
+		method,
+		"/v8/management/oauth/auth-url",
+		legacyPath,
 		query,
-		nil,
-		time.Duration(cfg.CodexKeeper.CPATimeoutSeconds)*time.Second,
+		body,
 	)
 	if err != nil {
 		return err
@@ -3073,6 +3166,12 @@ func (a *App) startKeeperOAuth(w http.ResponseWriter, r *http.Request) error {
 	if err := validateKeeperOAuthState(response.State); err != nil {
 		return validationError("启动 OAuth 失败：" + err.Error())
 	}
+	if len(oauthGroupIDs) > 0 {
+		if err := a.storeResourceGroupOAuthPending(r.Context(), response.State, oauthGroupIDs, oauthKnownFiles); err != nil {
+			return err
+		}
+	}
+	a.rememberProxies(r.Context(), request.ProxyURL)
 	writeJSON(w, http.StatusOK, response)
 	return nil
 }
@@ -3087,14 +3186,14 @@ func (a *App) getKeeperOAuthStatus(w http.ResponseWriter, r *http.Request) error
 		return err
 	}
 	query := url.Values{"state": []string{state}}
-	_, payload, err := a.keeperRequest(
+	_, payload, err := a.keeperCompatibleRequest(
 		r.Context(),
 		cfg,
 		http.MethodGet,
+		"/v8/management/oauth/status",
 		"/v0/management/get-auth-status",
 		query,
 		nil,
-		time.Duration(cfg.CodexKeeper.CPATimeoutSeconds)*time.Second,
 	)
 	if err != nil {
 		return err
@@ -3107,6 +3206,11 @@ func (a *App) getKeeperOAuthStatus(w http.ResponseWriter, r *http.Request) error
 	response.Error = strings.TrimSpace(response.Error)
 	if response.Status == "" {
 		return validationError("查询 OAuth 状态失败：响应缺少 status")
+	}
+	if response.Status == "ok" && response.AuthID != "" {
+		if syncErr := a.completeResourceGroupOAuthPending(r.Context(), state, response.AuthID); syncErr != nil {
+			response.GroupSyncError = syncErr.Error()
+		}
 	}
 	writeJSON(w, http.StatusOK, response)
 	return nil
@@ -3129,17 +3233,17 @@ func (a *App) submitKeeperOAuthCallback(w http.ResponseWriter, r *http.Request) 
 	if err != nil {
 		return err
 	}
-	_, _, err = a.keeperRequest(
+	_, _, err = a.keeperCompatibleRequest(
 		r.Context(),
 		cfg,
 		http.MethodPost,
+		"/v8/management/oauth/callback",
 		"/v0/management/oauth-callback",
 		nil,
 		map[string]string{
 			"provider":     keeperOAuthCallbackProvider(provider),
 			"redirect_url": request.RedirectURL,
 		},
-		time.Duration(cfg.CodexKeeper.CPATimeoutSeconds)*time.Second,
 	)
 	if err != nil {
 		return err
@@ -3222,6 +3326,39 @@ func (a *App) uploadKeeperAuthFiles(w http.ResponseWriter, r *http.Request) erro
 	if err != nil {
 		return err
 	}
+	overrides := map[string]any{}
+	groupIDs := []int{}
+	if raw := strings.TrimSpace(r.PostFormValue("group_ids")); raw != "" {
+		if !strings.HasPrefix(raw, "[") {
+			raw = "[" + raw + "]"
+		}
+		if err := json.Unmarshal([]byte(raw), &groupIDs); err != nil {
+			return validationError("分组参数无效")
+		}
+		groupIDs, err = a.validateResourceGroupIDs(r.Context(), groupIDs)
+		if err != nil {
+			return err
+		}
+	}
+	for _, key := range []string{"proxy_url", "note", "prefix", "priority"} {
+		value := strings.TrimSpace(r.PostFormValue(key))
+		if value == "" {
+			continue
+		}
+		if key == "proxy_url" {
+			if !validProxyServer(value) {
+				return validationError("代理地址无效")
+			}
+		} else if key == "priority" {
+			priority, parseErr := strconv.Atoi(value)
+			if parseErr != nil || priority < -1000000 || priority > 1000000 {
+				return validationError("优先级无效")
+			}
+			overrides[key] = priority
+			continue
+		}
+		overrides[key] = value
+	}
 	uploaded := make([]string, 0, len(fileHeaders))
 	failed := make([]keeperAuthFileUploadFailure, 0)
 	for _, header := range fileHeaders {
@@ -3260,11 +3397,28 @@ func (a *App) uploadKeeperAuthFiles(w http.ResponseWriter, r *http.Request) erro
 				failed = append(failed, keeperAuthFileUploadFailure{Name: candidate.Name, Error: "转换后的认证文件大小不能超过 10 MB"})
 				continue
 			}
-			if err := a.uploadKeeperRemoteAuthFile(r.Context(), cfg, candidate.Name, candidate.Content); err != nil {
+			prepared, err := keeperApplyUploadOverrides(candidate.Content, overrides)
+			if err != nil {
 				failed = append(failed, keeperAuthFileUploadFailure{Name: candidate.Name, Error: err.Error()})
 				continue
 			}
+			if err := a.uploadKeeperRemoteAuthFile(r.Context(), cfg, candidate.Name, prepared); err != nil {
+				failed = append(failed, keeperAuthFileUploadFailure{Name: candidate.Name, Error: err.Error()})
+				continue
+			}
+			var proxyFields struct {
+				URL    string `json:"proxy_url"`
+				Legacy string `json:"proxy-url"`
+			}
+			if json.Unmarshal(prepared, &proxyFields) == nil {
+				a.rememberProxies(r.Context(), proxyFields.URL, proxyFields.Legacy)
+			}
 			uploaded = append(uploaded, candidate.Name)
+		}
+	}
+	if len(groupIDs) > 0 && len(uploaded) > 0 {
+		if _, syncErr := a.addAuthFilesToResourceGroups(r.Context(), groupIDs, uploaded); syncErr != nil {
+			failed = append(failed, keeperAuthFileUploadFailure{Name: "分组同步", Error: syncErr.Error()})
 		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -3698,6 +3852,7 @@ func (a *App) getKeeperRemoteAuthFileEditorDetail(ctx context.Context, cfg AppCo
 	var raw any
 	if err := json.Unmarshal(payload, &raw); err == nil {
 		if object, ok := raw.(map[string]any); ok {
+			a.rememberProxies(ctx, object)
 			// CPA stores note as auth-file metadata returned by the list API rather
 			// than in the downloadable JSON. Keep CPA as the only source of truth.
 			delete(object, "note")
@@ -3763,6 +3918,7 @@ func (a *App) getKeeperRemoteAuthFile(ctx context.Context, cfg AppConfig, name s
 	if err := json.Unmarshal(payload, &raw); err != nil {
 		return nil, validationError("读取认证文件详情失败：响应不是有效 JSON")
 	}
+	a.rememberProxies(ctx, raw)
 	return raw, nil
 }
 
@@ -4111,11 +4267,14 @@ func (a *App) keeperResetCreditsAPICall(
 		}
 		return nil, validationError(fmt.Sprintf("%s失败：上游 HTTP %d", action, *statusCode))
 	}
-	if method == http.MethodPost {
-		return map[string]any{}, nil
-	}
 	bodyJSON := keeperBodyJSON(raw["body"])
 	if bodyJSON == nil {
+		if method == http.MethodPost {
+			// Some CPA versions return an empty body for a successful POST. Keep
+			// that response valid while still exposing structured receipts when
+			// the upstream includes one.
+			return map[string]any{}, nil
+		}
 		return nil, validationError(action + "失败：上游响应不是有效 JSON")
 	}
 	return bodyJSON, nil
@@ -4224,6 +4383,9 @@ func (a *App) listKeeperCredentials(ctx context.Context, cfg AppConfig) ([]keepe
 			accounts[index].Provider = "codex"
 			accounts[index].PlanType = accounts[index].AccountType
 		}
+		if err := a.applyKeeperCooldownStates(ctx, accounts, time.Now()); err != nil {
+			return nil, false, err
+		}
 		return accounts, true, nil
 	}
 	inspectedAccounts, err := a.listKeeperAccounts(ctx)
@@ -4306,6 +4468,9 @@ func (a *App) listKeeperCredentials(ctx context.Context, cfg AppConfig) ([]keepe
 			account.LastHealthyAt = inspected.LastHealthyAt
 		}
 		accounts = append(accounts, account)
+	}
+	if err := a.applyKeeperCooldownStates(ctx, accounts, time.Now()); err != nil {
+		return nil, false, err
 	}
 	return accounts, false, nil
 }
@@ -4692,6 +4857,26 @@ func (a *App) setKeeperAccountDisabled(ctx context.Context, authName string, dis
 	if err != nil {
 		return err
 	}
+	provider := keeperCredentialProvider(remote)
+	// Cooldown is an independent, temporary disable reason. An administrator
+	// enabling the account explicitly should clear only that helper state and
+	// avoid forcing a fresh quota/credential inspection for the toggle.
+	if !disabled {
+		if cooldown, cooldownErr := a.getKeeperCooldown(ctx, authName); cooldownErr != nil {
+			return cooldownErr
+		} else if cooldown != nil {
+			if err := a.setKeeperRemoteDisabled(ctx, cfg, authName, false); err != nil {
+				return err
+			}
+			if _, err := a.db.ExecContext(ctx, `UPDATE codex_keeper_auth_states SET disabled = 0, updated_at = ? WHERE auth_name = ?`, dbTime(time.Now()), authName); err != nil {
+				return err
+			}
+			if err := a.deleteKeeperCooldown(ctx, authName); err != nil {
+				return err
+			}
+			return a.recordKeeperDisabledSource(ctx, authName, provider, "")
+		}
+	}
 	if keeperIsCodexProvider(keeperCredentialProvider(remote)) {
 		state, err := a.getCodexQuotaPolicy(ctx, authName)
 		if err != nil {
@@ -4732,7 +4917,6 @@ func (a *App) setKeeperAccountDisabled(ctx context.Context, authName string, dis
 	if err := a.setKeeperRemoteDisabled(ctx, cfg, authName, disabled); err != nil {
 		return err
 	}
-	provider := keeperCredentialProvider(remote)
 	if !disabled {
 		return a.recordKeeperDisabledSource(ctx, authName, provider, "")
 	}

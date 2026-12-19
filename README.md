@@ -54,6 +54,11 @@ For clarity, model requests initiated by an Agent are still sent directly from t
 - **Available model aggregation**: Query available models through the current account's bound CPA API keys and enrich them with local pricing data.
 - **CLIProxyAPI / CPAMC integration**: Configure the service URL, management key, usage queue and local collector options to persist remote usage events into the configured database.
 - **Codex auth file inspection**: Support Cron scheduling, quota thresholds, check-only mode, conditional scanning, concurrent workers, priority rules, account enable/disable and deletion.
+- **Proxy and credential management**: Discover proxy addresses automatically, maintain a proxy catalog, and apply proxy, note, prefix and priority overrides during batch credential uploads.
+- **Resource groups and tag authorization**: Manage access with user tags, resource tags and authorization policies, including legacy group migration, difference previews and synchronized allowlists.
+- **Automatic credential cooldown**: Record disable reasons and apply rule-based temporary cooldowns in simulation or active mode. Manual recovery clears helper cooldown state.
+- **Codex Keeper quota handling**: Preview and optionally redeem near-reset credits. The feature is disabled by default and respects simulation mode.
+- **Billing and flow control**: Preserve historical usage values, apply multipliers only to new requests, bill Ultrafast by the actual service tier and configure flow control separately.
 - **Database options**: SQLite remains the default (`CPA_HELPER_DATA_DIR`). Set `CPA_HELPER_DATABASE_URL` to use PostgreSQL with a configurable connection pool. Existing SQLite data requires an explicit, verified import; see the [complete migration runbook](docs/postgresql-migration.md).
 - **Modern admin interface**: Built with Vue 3, Reka UI, Unovis and lucide icons in a Looseleaf paper-and-ink style, with light, dark and system theme modes.
 

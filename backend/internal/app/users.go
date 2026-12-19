@@ -21,6 +21,7 @@ type userPayload struct {
 	Password *string `json:"password"`
 	IsAdmin  bool    `json:"is_admin"`
 	Nickname string  `json:"nickname"`
+	GroupIDs *[]int  `json:"group_ids"`
 }
 
 type userAPIKeyBindPayload struct {
@@ -132,6 +133,7 @@ type UserSummaryResponse struct {
 	Providers             []string                `json:"providers"`
 	Models                []string                `json:"models"`
 	Quota                 UserQuotaStatusResponse `json:"quota"`
+	Groups                []resourceGroupRef      `json:"groups"`
 }
 
 func (a *App) handleUsers(w http.ResponseWriter, r *http.Request) error {
@@ -376,13 +378,17 @@ func (a *App) listUsers(ctx context.Context) ([]UserSummaryResponse, error) {
 	if err != nil {
 		return nil, err
 	}
+	groups, err := a.listUserResourceGroups(ctx)
+	if err != nil {
+		return nil, err
+	}
 	responses := make([]UserSummaryResponse, 0, len(users))
 	for _, user := range users {
 		quota, err := a.userQuotaStatus(ctx, user.ID)
 		if err != nil {
 			return nil, err
 		}
-		summary := userSummaryResponse(user, keysByUser[user.ID], usage[user.Username], quota)
+		summary := userSummaryResponse(user, keysByUser[user.ID], usage[user.Username], quota, groups[user.ID])
 		summary.OIDCLink = links[user.ID]
 		responses = append(responses, summary)
 	}
@@ -404,6 +410,11 @@ func (a *App) createUser(ctx context.Context, payload userPayload) (UserSummaryR
 	}
 	if err := a.ensureUsernameAvailable(ctx, username, nil); err != nil {
 		return UserSummaryResponse{}, err
+	}
+	if payload.GroupIDs != nil {
+		if _, err := a.validateResourceGroupIDs(ctx, *payload.GroupIDs); err != nil {
+			return UserSummaryResponse{}, err
+		}
 	}
 	salt, err := createSalt()
 	if err != nil {
@@ -433,6 +444,12 @@ func (a *App) createUser(ctx context.Context, payload userPayload) (UserSummaryR
 	if err != nil {
 		return UserSummaryResponse{}, err
 	}
+	if payload.GroupIDs != nil {
+		if err := a.replaceUserResourceGroups(ctx, int(id), *payload.GroupIDs); err != nil {
+			return UserSummaryResponse{}, err
+		}
+		a.notifyResourceGroupsChanged(ctx)
+	}
 	return userSummaryResponse(user, nil, emptyUserUsageSummary(), quotaStatusFromUser(user)), nil
 }
 
@@ -456,6 +473,11 @@ func (a *App) updateUser(ctx context.Context, id int, payload userPayload) (User
 	if nickname == "" {
 		return UserSummaryResponse{}, validationError("昵称不能为空")
 	}
+	if payload.GroupIDs != nil {
+		if _, err := a.validateResourceGroupIDs(ctx, *payload.GroupIDs); err != nil {
+			return UserSummaryResponse{}, err
+		}
+	}
 	if payload.Password != nil && strings.TrimSpace(*payload.Password) != "" {
 		salt, err := createSalt()
 		if err != nil {
@@ -470,6 +492,12 @@ func (a *App) updateUser(ctx context.Context, id int, payload userPayload) (User
 		if err != nil {
 			return UserSummaryResponse{}, err
 		}
+	}
+	if payload.GroupIDs != nil {
+		if err := a.replaceUserResourceGroups(ctx, id, *payload.GroupIDs); err != nil {
+			return UserSummaryResponse{}, err
+		}
+		a.notifyResourceGroupsChanged(ctx)
 	}
 	a.invalidateUsageUsers()
 	users, err := a.listUsers(ctx)
@@ -615,6 +643,7 @@ func (a *App) unbindUserAPIKey(ctx context.Context, userID int, apiKeyHash strin
 	if affected == 0 {
 		return notFoundError("API KEY 绑定不存在")
 	}
+	a.notifyResourceGroupsChanged(ctx)
 	return nil
 }
 
@@ -663,6 +692,7 @@ func (a *App) createGeneratedAPIKeyForUser(ctx context.Context, userID int, user
 		return UserApiKeySummary{}, err
 	}
 	summary.UserName = &username
+	a.notifyResourceGroupsChanged(ctx)
 	return summary, nil
 }
 
@@ -1125,9 +1155,13 @@ func displayUserName(user UserRecord) string {
 	return "未知用户"
 }
 
-func userSummaryResponse(user UserRecord, keys []UserApiKeySummary, usage userUsageSummary, quota UserQuotaStatusResponse) UserSummaryResponse {
+func userSummaryResponse(user UserRecord, keys []UserApiKeySummary, usage userUsageSummary, quota UserQuotaStatusResponse, groups ...[]resourceGroupRef) UserSummaryResponse {
 	if usage.Providers == nil {
 		usage = emptyUserUsageSummary()
+	}
+	groupList := []resourceGroupRef{}
+	if len(groups) > 0 && groups[0] != nil {
+		groupList = groups[0]
 	}
 	return UserSummaryResponse{
 		ID:                    user.ID,
@@ -1161,5 +1195,6 @@ func userSummaryResponse(user UserRecord, keys []UserApiKeySummary, usage userUs
 		Providers:             usage.Providers,
 		Models:                usage.Models,
 		Quota:                 quota,
+		Groups:                groupList,
 	}
 }

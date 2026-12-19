@@ -66,6 +66,7 @@ type App struct {
 	frontendEnv               bool
 	collector                 *CollectorRunner
 	keeper                    *KeeperRunner
+	keeperCooldowns           *KeeperCooldownRunner
 	usageMaintenance          *UsageMaintenanceRunner
 	pricingCalendarSyncCancel context.CancelFunc
 	pricingCalendarSyncDone   chan struct{}
@@ -90,6 +91,10 @@ type App struct {
 	remoteAPIKeysMu           sync.Mutex
 	quotaMaintenanceCancel    context.CancelFunc
 	quotaMaintenanceDone      chan struct{}
+	resourceGroupMu           sync.Mutex
+	keeperRedeemMu            sync.Mutex
+	creditWatchCancel         context.CancelFunc
+	creditWatchDone           chan struct{}
 }
 
 type AppError struct {
@@ -191,12 +196,15 @@ func NewWithOptions(ctx context.Context, options NewOptions) (*App, error) {
 }
 
 func (a *App) startBackground(ctx context.Context) {
+	a.keeperCooldowns = NewKeeperCooldownRunner(a)
 	a.collector = NewCollectorRunner(a)
 	a.keeper = NewKeeperRunner(a)
 	a.usageMaintenance = NewUsageMaintenanceRunner(a)
+	a.keeperCooldowns.Start(ctx)
 	a.collector.Start()
 	a.keeper.LoadPersistedState(ctx)
 	a.keeper.StartAutoIfConfigured()
+	a.startKeeperCreditWatch(ctx)
 	a.startResourceRollups(ctx)
 	a.usageMaintenance.Start()
 	a.startQuotaMaintenance(ctx)
@@ -205,6 +213,10 @@ func (a *App) startBackground(ctx context.Context) {
 }
 
 func (a *App) Close() {
+	if a.creditWatchCancel != nil {
+		a.creditWatchCancel()
+		<-a.creditWatchDone
+	}
 	if a.exchangeRateCancel != nil {
 		a.exchangeRateCancel()
 		<-a.exchangeRateDone
@@ -231,6 +243,9 @@ func (a *App) Close() {
 	}
 	if a.collector != nil {
 		a.collector.Stop()
+	}
+	if a.keeperCooldowns != nil {
+		a.keeperCooldowns.Stop()
 	}
 	if a.keeper != nil {
 		a.keeper.Shutdown()
@@ -358,6 +373,14 @@ func (a *App) Routes() http.Handler {
 	mux.HandleFunc("/api/card-shops/favorites", a.wrap(a.handleCardShopFavorites))
 	mux.HandleFunc("/api/card-shops/tags", a.wrap(a.handleCardShopTags))
 	mux.HandleFunc("/api/card-shops", a.wrap(a.handleCardShops))
+	mux.HandleFunc("/api/proxies", a.wrap(a.handleProxies))
+	mux.HandleFunc("/api/proxies/{id}", a.wrap(a.handleProxies))
+	mux.HandleFunc("/api/groups", a.wrap(a.handleResourceGroups))
+	mux.HandleFunc("/api/groups/resources", a.wrap(a.handleResourceGroups))
+	mux.HandleFunc("/api/groups/sync", a.wrap(a.handleResourceGroups))
+	mux.HandleFunc("/api/groups/{id}", a.wrap(a.handleResourceGroups))
+	mux.HandleFunc("/api/access", a.wrap(a.handleAccessControl))
+	mux.HandleFunc("/api/access/", a.wrap(a.handleAccessControl))
 	mux.HandleFunc("/api/upstreams", a.wrap(a.handleUpstreams))
 	mux.HandleFunc("/api/upstreams/group-scheduler", a.wrap(a.handleGroupScheduler))
 	mux.HandleFunc("/api/upstreams/", a.wrap(a.handleUpstreams))
@@ -558,6 +581,7 @@ type CollectorConfig struct {
 }
 
 type KeeperConfig struct {
+	ResetCreditLeadMinutes            int                  `json:"reset_credit_lead_minutes"`
 	ScheduleCron                      string `json:"schedule_cron"`
 	QuotaThreshold                    int    `json:"quota_threshold"`
 	UsageTimeoutSeconds               int    `json:"usage_timeout_seconds"`
@@ -569,6 +593,7 @@ type KeeperConfig struct {
 	DryRun                            bool   `json:"dry_run"`
 	EnableCredentialWebsockets        bool   `json:"enable_credential_websockets"`
 	AutoStartDaemon                   bool   `json:"auto_start_daemon"`
+	CooldownRules                     []KeeperCooldownRule `json:"cooldown_rules"`
 }
 
 type PricingSyncProxyConfig struct {
@@ -646,6 +671,7 @@ func defaultConfig() (AppConfig, error) {
 			DryRun:                            true,
 			EnableCredentialWebsockets:        false,
 			AutoStartDaemon:                   false,
+			CooldownRules:                     []KeeperCooldownRule{},
 		},
 		CodexKeeperPriorityRule: clonePriorityRules(defaultKeeperPriorityRules),
 		PricingSyncProxy: PricingSyncProxyConfig{
@@ -779,6 +805,7 @@ func (a *App) loadConfig(ctx context.Context) (AppConfig, error) {
 }
 
 func normalizeKeeperConfig(cfg KeeperConfig) KeeperConfig {
+	cfg.ResetCreditLeadMinutes = clampInt(cfg.ResetCreditLeadMinutes, 0, maxCreditLeadMinutes, 0)
 	if strings.TrimSpace(cfg.ScheduleCron) == "" {
 		cfg.ScheduleCron = "*/30 * * * *"
 	}
@@ -791,6 +818,7 @@ func normalizeKeeperConfig(cfg KeeperConfig) KeeperConfig {
 		cfg.ConditionalRefreshIntervalSeconds = 30
 	}
 	cfg.AccountRefreshCacheMinutes = maxInt(cfg.AccountRefreshCacheMinutes, 1, 10)
+	cfg.CooldownRules = normalizeKeeperCooldownRules(cfg.CooldownRules)
 	return cfg
 }
 
