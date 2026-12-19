@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { quotaStatusTitle } from '@/features/quota/status'
-import { computed, onBeforeUnmount, onMounted, reactive, ref, type Component } from 'vue'
+import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, reactive, ref, type Component } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { toast } from 'vue-sonner'
 import { Button } from '@/components/ui/button'
@@ -30,7 +30,8 @@ import {
   Zap,
 } from '@lucide/vue'
 
-import { getUsageOptions, getUsageOverview } from '@/features/usage/api/usageApi'
+import type { UsageObservabilityResponse } from '@/shared/types/api'
+import { getUsageObservability, getUsageOptions, getUsageOverview } from '@/features/usage/api/usageApi'
 import { getCurrentUserQuota } from '@/features/users/api/usersApi'
 import ChartPanel from '@/features/usage/components/ChartPanel.vue'
 import UsageDonutChart from '@/features/usage/components/UsageDonutChart.vue'
@@ -590,6 +591,36 @@ function handleQuickRangeChange(value: unknown) {
   }
 }
 
+const UsageObservabilitySection = defineAsyncComponent(() => import('@/features/usage/components/UsageObservabilitySection.vue'))
+const performanceOpen = ref(false)
+const performanceData = ref<UsageObservabilityResponse | null>(null)
+const performanceLoading = ref(false)
+const performanceError = ref('')
+let performanceRequest = 0
+
+async function loadPerformance() {
+  const request = ++performanceRequest
+  performanceLoading.value = true
+  performanceError.value = ''
+  performanceData.value = null
+  try {
+    const result = await getUsageObservability(buildFilters())
+    if (!disposed && request === performanceRequest) performanceData.value = result
+  } catch (error) {
+    if (!disposed && request === performanceRequest) {
+      performanceError.value = errorText(error, '加载性能分析失败', 'Failed to load performance metrics')
+    }
+  } finally {
+    if (request === performanceRequest) performanceLoading.value = false
+  }
+}
+
+function togglePerformance() {
+  performanceOpen.value = !performanceOpen.value
+  if (performanceOpen.value) void loadPerformance()
+  else performanceRequest++
+}
+
 let disposed = false
 let queuedRefresh: RefreshOptions | null = null
 
@@ -637,6 +668,7 @@ async function refresh({ silent = false }: RefreshOptions = {}) {
         new Date(overview.summary.end).getTime(),
       ]
     }
+    if (!silent && performanceOpen.value) void loadPerformance()
     trends.value = overview.trends
     userRanking.value = isAccountScope.value
       ? descriptionRanking(overview).items
@@ -1265,6 +1297,22 @@ onBeforeUnmount(() => {
           </dd>
         </div>
       </dl>
+
+      <div class="flex flex-wrap items-center gap-2">
+        <Button variant="outline" size="sm" :aria-expanded="performanceOpen" aria-controls="performance-insights" @click="togglePerformance">
+          <Gauge aria-hidden="true" />
+          {{ performanceOpen ? t('收起性能分析', 'Hide performance') : t('性能分析', 'Performance') }}
+        </Button>
+        <template v-if="performanceOpen">
+          <Button variant="ghost" size="sm" :disabled="performanceLoading" @click="loadPerformance()">
+            {{ t('刷新分析', 'Refresh metrics') }}
+          </Button>
+          <span class="text-xs text-muted-foreground">{{ t('仅统计保留的请求明细，按需刷新。', 'Uses retained request details. Refresh on demand.') }}</span>
+        </template>
+      </div>
+      <div v-if="performanceOpen" id="performance-insights" class="min-w-0" :aria-busy="performanceLoading">
+        <UsageObservabilitySection :data="performanceData" :loading="performanceLoading" :error="performanceError" @retry="loadPerformance" />
+      </div>
 
       <div class="dashboard-layout">
         <div class="dashboard-top-grid">
