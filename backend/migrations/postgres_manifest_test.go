@@ -21,7 +21,8 @@ func TestPostgresImportBaselineTracksLatestSchema(t *testing.T) {
 		t.Fatal("PostgreSQL cooldown schema must use a boolean default")
 	}
 	for _, table := range []string{"keeper_window_rollup_state", "keeper_disabled_sources", "exchange_rate", "proxy_servers", "resource_groups", "resource_group_users", "resource_group_upstreams", "resource_group_auth_files"} {
-		if !slices.Contains(PostgreSQLTables, table) || !strings.Contains(string(schema), "CREATE TABLE "+table+" (") || strings.Contains(string(schema), "DROP TABLE "+table) {
+		created := strings.Contains(string(schema), "CREATE TABLE "+table+" (") || strings.Contains(string(schema), "CREATE TABLE IF NOT EXISTS "+table+" (")
+		if !slices.Contains(PostgreSQLTables, table) || !created || strings.Contains(string(schema), "DROP TABLE "+table) {
 			t.Fatalf("incomplete PostgreSQL import baseline for %s", table)
 		}
 	}

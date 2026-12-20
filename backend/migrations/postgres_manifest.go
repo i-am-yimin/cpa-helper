@@ -24,7 +24,7 @@ var PostgreSQLTables = []string{"app_settings", "codex_keeper_auth_states", "cod
 // already shipped migration or duplicating the historical schema snapshot.
 func PostgresImportSchema() ([]byte, error) {
 	var schema bytes.Buffer
-	for _, name := range []string{"postgres/202609280001_baseline.sql", "postgres/202611080001_antigravity_group_policies.sql", "postgres/202611090001_codex_quota_policies.sql", "postgres/202612150001_proxy_servers.sql", "postgres/202612150002_resource_groups.sql", "postgres/202612150003_proxy_created_at.sql", "postgres/202612160001_oidc_link_requests.sql", "postgres/202612190001_keeper_window_rollup.sql", "postgres/202612190002_keeper_disabled_sources.sql", "postgres/202612190003_exchange_rate.sql", "postgres/202612190004_usage_base_cost.sql", "postgres/202612190005_upstream_usage.sql", "postgres/202612190006_model_price_ultrafast.sql", "postgres/202612190007_phase3.sql"} {
+	for _, name := range []string{"postgres/202609280001_baseline.sql", "postgres/202611080001_antigravity_group_policies.sql", "postgres/202611090001_codex_quota_policies.sql", "postgres/202612160001_oidc_link_requests.sql", "postgres/202612190001_keeper_window_rollup.sql", "postgres/202612190002_keeper_disabled_sources.sql", "postgres/202612190003_exchange_rate.sql", "postgres/202612190004_usage_base_cost.sql", "postgres/202612190005_upstream_usage.sql", "postgres/202612190006_model_price_ultrafast.sql", "postgres/202612190007_phase3.sql"} {
 		data, err := PostgresFS.ReadFile(name)
 		if err != nil {
 			return nil, err
