@@ -87,14 +87,19 @@ else
 fi
 compose "$release" up -d --no-build --remove-orphans
 ready=0
-for ((attempt=0; attempt<60; attempt++)); do
+for ((attempt=0; attempt<150; attempt++)); do
   if "$curl" -fsS --max-time 3 http://127.0.0.1:18317/api/ready >/dev/null 2>&1 \
     && "$curl" -fsS --max-time 3 http://127.0.0.1:8317/ >/dev/null 2>&1; then
     ready=1; break
   fi
   sleep 2
 done
-[[ $ready -eq 1 ]] || { echo 'Gateway readiness deadline exceeded.' >&2; exit 1; }
+if [[ $ready -ne 1 ]]; then
+  echo 'Gateway readiness deadline exceeded. Recent service state and logs follow.' >&2
+  compose "$release" ps >&2 || true
+  compose "$release" logs --no-color --tail 120 cpa-helper cli-proxy-api >&2 || true
+  exit 1
+fi
 "$python" "$release/deploy/bootstrap.py" configure
 "$python" "$release/deploy/bootstrap.py" check
 ln -sfn "$release" "$root/current.next"
