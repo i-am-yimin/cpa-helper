@@ -17,6 +17,9 @@ func TestPostgresImportBaselineTracksLatestSchema(t *testing.T) {
 	if err != nil || !strings.Contains(string(schema), "CREATE TABLE antigravity_group_policies") || strings.Contains(string(schema), "DROP TABLE antigravity_group_policies") {
 		t.Fatalf("invalid import schema: %v", err)
 	}
+	if !strings.Contains(string(schema), "applied BOOLEAN NOT NULL DEFAULT FALSE") {
+		t.Fatal("PostgreSQL cooldown schema must use a boolean default")
+	}
 	for _, table := range []string{"keeper_window_rollup_state", "keeper_disabled_sources", "exchange_rate", "proxy_servers", "resource_groups", "resource_group_users", "resource_group_upstreams", "resource_group_auth_files"} {
 		if !slices.Contains(PostgreSQLTables, table) || !strings.Contains(string(schema), "CREATE TABLE "+table+" (") || strings.Contains(string(schema), "DROP TABLE "+table) {
 			t.Fatalf("incomplete PostgreSQL import baseline for %s", table)

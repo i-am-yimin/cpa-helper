@@ -1,5 +1,5 @@
 -- +goose Up
-CREATE TABLE IF NOT EXISTS codex_keeper_cooldowns (auth_name VARCHAR(500) PRIMARY KEY, auth_index VARCHAR(500) NOT NULL DEFAULT '', rule_order BIGINT NOT NULL DEFAULT 0, rule_description TEXT NOT NULL DEFAULT '', matched_status_code BIGINT NOT NULL DEFAULT 0, matched_keyword VARCHAR(500) NOT NULL DEFAULT '', started_at BIGINT NOT NULL, cooldown_until BIGINT NOT NULL, applied BOOLEAN NOT NULL DEFAULT 0, created_at BIGINT NOT NULL, updated_at BIGINT NOT NULL);
+CREATE TABLE IF NOT EXISTS codex_keeper_cooldowns (auth_name VARCHAR(500) PRIMARY KEY, auth_index VARCHAR(500) NOT NULL DEFAULT '', rule_order BIGINT NOT NULL DEFAULT 0, rule_description TEXT NOT NULL DEFAULT '', matched_status_code BIGINT NOT NULL DEFAULT 0, matched_keyword VARCHAR(500) NOT NULL DEFAULT '', started_at BIGINT NOT NULL, cooldown_until BIGINT NOT NULL, applied BOOLEAN NOT NULL DEFAULT FALSE, created_at BIGINT NOT NULL, updated_at BIGINT NOT NULL);
 CREATE INDEX IF NOT EXISTS ix_codex_keeper_cooldowns_until ON codex_keeper_cooldowns(cooldown_until);
 
 CREATE TABLE IF NOT EXISTS user_tags (id BIGSERIAL PRIMARY KEY, name TEXT NOT NULL, description TEXT NOT NULL DEFAULT '', legacy_group_id BIGINT UNIQUE, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
