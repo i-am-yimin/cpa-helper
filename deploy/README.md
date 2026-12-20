@@ -67,22 +67,24 @@ only after successful interactive OIDC sign-in. The explicit recovery URL
 The public password-login API stays blocked. Model API requests continue using API keys.
 
 The `CPA-Helper OIDC` provider has strict authorization/logout callbacks and its
-`AI Gateway` application is restricted to `infra-admin`. The explicitly selected
+`AI Gateway` application is restricted to `infra-admin`, `app-admin` and `aigateway` (any one). The explicitly selected
 CAS account `nigulas` is bound by verified immutable user UUID to the existing
 local administrator `i-am-yimin`; existing local roles, API keys and history are retained.
 Other authorized CAS identities provision ordinary accounts, never administrators.
 
 The root-only `/opt/ai-gateway/secrets/oidc.json` stores the application credentials
-and verified identity. Registration is reproducible with
-`python3 deploy/configure-sso.py register` on the production host. It uses the
-existing root-owned identity administration token and does not alter other applications.
-
-CPA's provider explicitly uses `default-invalidation-flow` with its user logout
-stage. The provider-only flow inherited from Nginx UI retains the CAS session
-and can silently sign the user back in even with `prompt=login`. Every deployment
-reconciles only CPA's `invalidation_flow` and verifies the user logout stage;
-shared flows and other providers are not edited. `configure-sso.py reconcile-logout`
-and `check-logout` expose the same bounded reconciliation and health check.
+and verified identity. Only `authentik-infra/deploy/authentik-configure` manages
+the provider, strict callbacks, UUID subject, policies and user logout stage in
+`default-invalidation-flow`. The gateway needs no Authentik administrative token.
+For initial registration, pipe the Huawei root-only export
+`/etc/nigulas/apps/cpa-helper-oidc.json` directly over verified SSH into
+`python3 deploy/configure-sso.py register` on Rainyun. Use the same stream with
+`sync-secret` after a rotation. This updates only the running client secret and
+the private document. If interrupted, repeat with the current central export.
+Never send the export to a terminal, log or version control. Both commands reject
+changes of provider, client or owner. The legacy `reconcile-logout` and
+`check-logout` commands now only check discovery and the logout endpoint.
+Test login, logout and denied access following any identity change.
 
 For initial binding, build `deploy/bind-oidc.go` from `backend` using the existing
 Go module, then run `python3 deploy/configure-sso.py enable /path/to/bind-oidc` as root.
