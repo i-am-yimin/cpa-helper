@@ -112,6 +112,8 @@ input, textarea { caret-color: var(--primary-ink); }
 [data-slot="tabs-list"] {
   position: relative;
   isolation: isolate;
+  align-self: flex-start;
+  height: auto;
   min-height: 42px;
   gap: 2px;
   padding: 4px;
@@ -367,7 +369,8 @@ input, textarea { caret-color: var(--primary-ink); }
 
 /* Tier 4 — Accessibility Fallbacks */
 @media (prefers-reduced-transparency: reduce) {
-  :root {
+  :root,
+  :root.dark {
     --cpa-glass-panel: var(--card);
     --cpa-glass-plate-fast: var(--card);
     --cpa-nav-glass: var(--sidebar);

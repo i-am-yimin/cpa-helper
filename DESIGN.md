@@ -1,39 +1,40 @@
 ---
-name: CPA-Helper — Apple-inspired workspace
-description: A frosted glass gateway workspace with directional light and responsive interaction.
+name: CPA-Helper — Apple iOS 26 Liquid Glass workspace
+description: An iOS 26 Liquid Glass gateway control plane with directional refraction, single-layer 60fps blur, floating capsule chrome, and WCAG AA+ contrast.
 colors:
   primary: "#0066df"
-  primary-hover: "#0058c5"
+  primary-ink: "#0055c2"
   primary-foreground: "#ffffff"
-  background: "#dce5f2"
+  background: "#dde7f4"
   card: "#ffffff"
-  foreground: "#1d2433"
-  muted: "#eef1f5"
-  muted-foreground: "#626c7d"
-  border: "#e5e9f0"
-  input: "#d3d9e3"
-  accent: "#e5efff"
-  accent-foreground: "#0058c5"
-  destructive: "#cf3448"
-  success: "#21815b"
-  warning: "#96610e"
-  background-dark: "#080c14"
-  card-dark: "#1b1e25"
-  foreground-dark: "#f5f7fb"
-  muted-foreground-dark: "#a2adbd"
-  border-dark: "#303640"
-  input-dark: "#434c5a"
-  primary-dark: "#409cff"
-  accent-dark: "#203853"
-  accent-foreground-dark: "#81bdff"
-  destructive-dark: "#ff7a87"
-  success-dark: "#66c69d"
-  warning-dark: "#f2bc67"
+  foreground: "#141c2b"
+  muted: "#eaf0f7"
+  muted-foreground: "#4b5668"
+  border: "#dce3ee"
+  input: "#c6d0df"
+  accent: "#e1eeff"
+  accent-foreground: "#0051b8"
+  destructive: "#c8233b"
+  success: "#166e4c"
+  warning: "#8f5606"
+  background-dark: "#070b13"
+  card-dark: "#161c26"
+  foreground-dark: "#f4f7fc"
+  muted-foreground-dark: "#a4b1c5"
+  border-dark: "#2c3544"
+  input-dark: "#3d485b"
+  primary-dark: "#0a74f0"
+  primary-ink-dark: "#66b4ff"
+  accent-dark: "#1c3554"
+  accent-foreground-dark: "#8cc4ff"
+  destructive-dark: "#ff7382"
+  success-dark: "#5fd1a2"
+  warning-dark: "#f4be68"
   chart-1: "#0066df"
-  chart-2: "#3695c5"
-  chart-3: "#91b6d1"
-  chart-4: "#5a79a8"
-  chart-5: "#b2bfce"
+  chart-2: "#1284a8"
+  chart-3: "#5b6ee1"
+  chart-4: "#b86a12"
+  chart-5: "#5d7392"
 typography:
   headline:
     fontFamily: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter Variable", "PingFang SC", "Microsoft YaHei", sans-serif
@@ -117,7 +118,7 @@ components:
 
 The full-site Apple-inspired workspace uses a continuous silver-blue or midnight-blue light field behind frosted navigation, panels, controls and floating UI. Upper-left daylight, a lower-right cool reflection and a restrained warm reflection establish one physical lighting scene. Background color must remain visibly transmitted through the material.
 
-This replaces the former flat white-card presentation. `frontend/src/styles/tokens.css` owns semantic colors and optical recipes; `frontend/src/styles/apple.css` owns shared components. Vue 3 and Reka UI preserve product behavior and keyboard interaction. Historical BoardUI sources and MIT notices remain as provenance assets at `frontend/src/styles/boardui/LICENSE` and `frontend/public/licenses/boardui.txt`.
+This upgrades the workspace to the Apple iOS 26 **Liquid Glass** system. `frontend/src/styles/tokens.css` owns semantic colors, WCAG AA+ verified ink pairs (`#0a74f0` dark primary fill + `#66b4ff` dark ink, `#4b5668` light muted text, `#166e4c` light success), the fixed GPU ambient stage (`body::before`), Latin-only `Inter Variable` font loading, and optical recipes; `frontend/src/styles/liquid-glass.css` owns shared components, concentric capsule geometry, fluid spring motion, zero-nested-blur 60fps rules, and full `prefers-reduced-transparency` / `prefers-reduced-motion` / `forced-colors` fallbacks. Desktop provides a floating navigation rail, `⌘K` Command Palette, and live SSE status pill; mobile (`≤768px`) adds a safe-area-aware floating capsule bottom Tab Bar. Historical BoardUI MIT notices remain at `frontend/src/styles/boardui/LICENSE` and `frontend/public/licenses/boardui.txt`.
 
 **Key Characteristics:**
 

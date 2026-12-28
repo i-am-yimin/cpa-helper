@@ -81,7 +81,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
 
 <template>
   <Dialog :open="open" @update:open="emit('update:open', $event)">
-    <DialogContent class="command-palette-dialog p-0 sm:max-w-lg">
+    <DialogContent :show-close-button="false" class="command-palette-dialog p-0 sm:max-w-lg">
       <DialogHeader class="sr-only">
         <DialogTitle>{{ t('快捷命令', 'Quick navigation') }}</DialogTitle>
         <DialogDescription>{{ t('搜索页面或切换界面偏好', 'Search pages or toggle workspace preferences') }}</DialogDescription>

@@ -296,8 +296,8 @@ onMounted(load)
       <AlertDescription>{{ sync.last_error }}</AlertDescription>
     </Alert>
 
-    <Tabs v-model="activeTab" class="gap-4">
-      <TabsList>
+    <Tabs v-model="activeTab" class="flex flex-col gap-4">
+      <TabsList class="self-start">
         <TabsTrigger value="policies"><ShieldCheck data-icon="inline-start" />{{ t('授权策略', 'Policies') }}</TabsTrigger>
         <TabsTrigger value="user-tags"><UserRound data-icon="inline-start" />{{ t('用户标签', 'User Tags') }}</TabsTrigger>
         <TabsTrigger value="resource-tags"><Network data-icon="inline-start" />{{ t('资源标签', 'Resource Tags') }}</TabsTrigger>

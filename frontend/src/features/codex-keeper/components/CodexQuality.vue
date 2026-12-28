@@ -394,7 +394,7 @@ onUnmounted(() => {
                 {{ label(k) }}
               </option>
             </select>
-            <Input v-model="dateFilter" type="date" :aria-label="t('日期', 'Date')" />
+            <Input v-model="dateFilter" type="text" inputmode="numeric" placeholder="YYYY-MM-DD" :aria-label="t('日期', 'Date')" />
           </div>
           <div v-if="!results.length && !busy" class="py-6 text-center text-sm text-muted-foreground">
             {{ t('暂无匹配的检测记录', 'No matching checks') }}
