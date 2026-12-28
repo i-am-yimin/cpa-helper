@@ -57,6 +57,7 @@ For clarity, model requests initiated by an Agent are still sent directly from t
 - **Proxy and credential management**: Discover proxy addresses automatically, maintain a proxy catalog, and apply proxy, note, prefix and priority overrides during batch credential uploads.
 - **Resource groups and tag authorization**: Manage access with user tags, resource tags and authorization policies, including legacy group migration, difference previews and synchronized allowlists.
 - **Automatic credential cooldown**: Record disable reasons and apply rule-based temporary cooldowns in simulation or active mode. Manual recovery clears helper cooldown state.
+- [Codex credential recovery and model checks](docs/codex-health.md) cover targeted OAuth renewal, priority restoration, scheduled quality checks and alerts.
 - **Codex Keeper quota handling**: Preview and optionally redeem near-reset credits. The feature is disabled by default and respects simulation mode.
 - **Billing and flow control**: Preserve historical usage values, apply multipliers only to new requests, bill Ultrafast by the actual service tier and configure flow control separately.
 - **Database options**: SQLite remains the default (`CPA_HELPER_DATA_DIR`). Set `CPA_HELPER_DATABASE_URL` to use PostgreSQL with a configurable connection pool. Existing SQLite data requires an explicit, verified import; see the [complete migration runbook](docs/postgresql-migration.md).

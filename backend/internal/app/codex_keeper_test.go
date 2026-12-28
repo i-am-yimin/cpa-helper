@@ -1805,8 +1805,8 @@ func TestKeeperRefreshAccountsDisablesBadCredentialAndAppliesPriorityPolicy(t *t
 	if statusPatchCount != 1 {
 		t.Fatalf("status patch count = %d, want 1", statusPatchCount)
 	}
-	if priorityPatchCount != 1 {
-		t.Fatalf("priority patch count = %d, want 1", priorityPatchCount)
+	if priorityPatchCount != 0 {
+		t.Fatalf("401 must preserve priority, got %d writes", priorityPatchCount)
 	}
 }
 
@@ -1965,14 +1965,14 @@ func TestKeeperRunPreservesBadCredentialDiagnosisAfterRemoteDisabled(t *testing.
 
 	mu.Lock()
 	defer mu.Unlock()
-	if usageCalls != 2 {
-		t.Fatalf("usage calls = %d, want 2 because recoverable 401-disabled account is rechecked", usageCalls)
+	if usageCalls != 3 {
+		t.Fatalf("usage calls = %d, want two legacy 401 checks and one recovery check", usageCalls)
 	}
 	if statusPatchCount != 1 {
 		t.Fatalf("status patch count = %d, want 1", statusPatchCount)
 	}
-	if priorityPatchCount != 2 {
-		t.Fatalf("priority patch count = %d, want 2", priorityPatchCount)
+	if priorityPatchCount != 0 {
+		t.Fatalf("401 must preserve priority, got %d writes", priorityPatchCount)
 	}
 }
 
@@ -2131,8 +2131,8 @@ func TestKeeperRefreshDisabledAccountChecksUsageAndRecordsBadCredential(t *testi
 	if statusPatchCount != 0 {
 		t.Fatalf("status patch count = %d, want 0 because account was already disabled", statusPatchCount)
 	}
-	if priorityPatchCount != 1 {
-		t.Fatalf("priority patch count = %d, want 1", priorityPatchCount)
+	if priorityPatchCount != 0 {
+		t.Fatalf("401 must preserve priority, got %d writes", priorityPatchCount)
 	}
 }
 

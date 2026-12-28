@@ -95,6 +95,7 @@ type App struct {
 	keeperRedeemMu            sync.Mutex
 	creditWatchCancel         context.CancelFunc
 	creditWatchDone           chan struct{}
+	health                    healthRuntime
 }
 
 type AppError struct {
@@ -205,6 +206,7 @@ func (a *App) startBackground(ctx context.Context) {
 	a.keeper.LoadPersistedState(ctx)
 	a.keeper.StartAutoIfConfigured()
 	a.startKeeperCreditWatch(ctx)
+	a.startHealth(ctx)
 	a.startResourceRollups(ctx)
 	a.usageMaintenance.Start()
 	a.startQuotaMaintenance(ctx)
@@ -213,6 +215,10 @@ func (a *App) startBackground(ctx context.Context) {
 }
 
 func (a *App) Close() {
+	if a.health.cancel != nil {
+		a.health.cancel()
+		a.health.wg.Wait()
+	}
 	if a.creditWatchCancel != nil {
 		a.creditWatchCancel()
 		<-a.creditWatchDone
@@ -385,6 +391,8 @@ func (a *App) Routes() http.Handler {
 	mux.HandleFunc("/api/upstreams/group-scheduler", a.wrap(a.handleGroupScheduler))
 	mux.HandleFunc("/api/upstreams/", a.wrap(a.handleUpstreams))
 	mux.HandleFunc("/api/codex-keeper/", a.wrap(a.handleCodexKeeper))
+	mux.HandleFunc("/api/alerts", a.wrap(a.handleHealthAlerts))
+	mux.HandleFunc("/api/alerts/", a.wrap(a.handleHealthAlerts))
 	mux.HandleFunc("/", a.wrap(a.handleSPA))
 	return withCORS(mux)
 }
@@ -582,17 +590,17 @@ type CollectorConfig struct {
 
 type KeeperConfig struct {
 	ResetCreditLeadMinutes            int                  `json:"reset_credit_lead_minutes"`
-	ScheduleCron                      string `json:"schedule_cron"`
-	QuotaThreshold                    int    `json:"quota_threshold"`
-	UsageTimeoutSeconds               int    `json:"usage_timeout_seconds"`
-	CPATimeoutSeconds                 int    `json:"cpa_timeout_seconds"`
-	MaxRetries                        int    `json:"max_retries"`
-	WorkerThreads                     int    `json:"worker_threads"`
-	ConditionalRefreshIntervalSeconds int    `json:"conditional_refresh_interval_seconds"`
-	AccountRefreshCacheMinutes        int    `json:"account_refresh_cache_minutes"`
-	DryRun                            bool   `json:"dry_run"`
-	EnableCredentialWebsockets        bool   `json:"enable_credential_websockets"`
-	AutoStartDaemon                   bool   `json:"auto_start_daemon"`
+	ScheduleCron                      string               `json:"schedule_cron"`
+	QuotaThreshold                    int                  `json:"quota_threshold"`
+	UsageTimeoutSeconds               int                  `json:"usage_timeout_seconds"`
+	CPATimeoutSeconds                 int                  `json:"cpa_timeout_seconds"`
+	MaxRetries                        int                  `json:"max_retries"`
+	WorkerThreads                     int                  `json:"worker_threads"`
+	ConditionalRefreshIntervalSeconds int                  `json:"conditional_refresh_interval_seconds"`
+	AccountRefreshCacheMinutes        int                  `json:"account_refresh_cache_minutes"`
+	DryRun                            bool                 `json:"dry_run"`
+	EnableCredentialWebsockets        bool                 `json:"enable_credential_websockets"`
+	AutoStartDaemon                   bool                 `json:"auto_start_daemon"`
 	CooldownRules                     []KeeperCooldownRule `json:"cooldown_rules"`
 }
 

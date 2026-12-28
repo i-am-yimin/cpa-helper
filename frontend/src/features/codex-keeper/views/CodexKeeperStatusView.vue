@@ -1,4 +1,8 @@
 <script setup lang="ts">
+import CodexReauthorize from '../components/CodexReauthorize.vue'
+import CodexAlerts from '../components/CodexAlerts.vue'
+import CodexQuality from '../components/CodexQuality.vue'
+import { healthSummary, healthLabel, type HealthSummary } from '../api/health'
 import { disabledLabel } from '@/features/codex-keeper/credentialStatus'
 import KeeperWindowStatus from '@/features/codex-keeper/components/KeeperWindowStatus.vue'
 import type { KeeperWindowUsageStatus } from '@/shared/types/api'
@@ -71,6 +75,8 @@ import { Textarea } from '@/components/ui/textarea'
 import {
   Activity,
   ArrowLeft,
+  Bell,
+  KeyRound,
   Check,
   Copy,
   Eye,
@@ -1316,7 +1322,43 @@ function quotaWindowTooltip(item: QuotaWindowItem): string {
       )
 }
 
+const health = ref<HealthSummary>()
+const qualityName = ref('')
+const reauthorize = ref<CodexKeeperAccount>()
+const alertsOpen = ref(false)
+let healthLastRead = 0
+let healthRequest = 0
+
+async function loadHealth(force = false) {
+  if (!canManageAccounts.value || (!force && Date.now() - healthLastRead < 15000)) return
+  healthLastRead = Date.now()
+  const request = ++healthRequest
+  try {
+    const next = await healthSummary()
+    if (request !== healthRequest || !canManageAccounts.value) return
+    const previous = health.value
+    health.value = next
+    if (!force && previous && JSON.stringify(previous.accounts) !== JSON.stringify(next.accounts)) {
+      void loadAccounts()
+    }
+  } catch {
+    if (request === healthRequest) health.value = undefined
+  }
+}
+
+function inspectAlert(name: string, auth: boolean) {
+  const account = accounts.value.find(row => row.name === name && isCodexCredential(row) && isCredentialMutable(row))
+  if (!account) {
+    message.error(t('未找到对应凭证，请刷新列表', 'Credential unavailable. Refresh the list.'))
+    return
+  }
+  alertsOpen.value = false
+  if (auth) reauthorize.value = account
+  else qualityName.value = name
+}
+
 async function loadAccounts() {
+  void loadHealth(true)
   isLoading.value = true
   try {
     const [accountsResponse, nextStatus] = await Promise.all([
@@ -2314,7 +2356,7 @@ function setPriorityDialogMode(mode: PriorityMode) {
     return
   }
   if (mode === 'custom') {
-    priorityDialog.value = account.quota_policy?.paused ? account.quota_policy.previous_priority ?? 0 : account.priority ?? 0
+    priorityDialog.value = health.value?.accounts[account.name]?.state.base ?? (account.quota_policy?.paused ? account.quota_policy.previous_priority ?? 0 : account.priority ?? 0)
     return
   }
   if (mode === 'low') {
@@ -2628,6 +2670,7 @@ onMounted(() => {
   keeperStatusTimer = window.setInterval(() => {
     relativeTimeNow.value = Date.now()
     void loadKeeperStatus()
+    if (!document.hidden) void loadHealth()
     void loadVisibleAntigravityQuotas()
   }, KEEPER_STATUS_POLL_INTERVAL_MS)
 })
@@ -2644,10 +2687,24 @@ onBeforeUnmount(() => {
 
 <template>
   <section class="page account-status-page">
+    <template v-if="canManageAccounts">
+      <CodexReauthorize v-if="reauthorize" :account="reauthorize" @close="reauthorize = undefined" @changed="loadAccounts" />
+      <CodexQuality v-if="qualityName" :name="qualityName" :dry-run="health?.dry_run ?? true" @close="qualityName = ''" @changed="loadAccounts" />
+      <CodexAlerts v-if="alertsOpen" @close="alertsOpen = false" @inspect="inspectAlert" @changed="loadHealth(true)" />
+    </template>
+    <div v-if="canManageAccounts && health && (health.dry_run || !health.collector)" class="text-xs text-muted-foreground" role="status">
+      {{ health.dry_run
+        ? t('只检查不修改模式下，自动续期、模型调用与外部告警已暂停。', 'Dry run pauses automatic renewal, model calls and external alerts.')
+        : t('用量采集已关闭。401 自动复核仅覆盖巡检发现的异常。', 'Usage collection is off. Automatic 401 checks cover inspections only.') }}
+    </div>
     <div class="page-toolbar account-page-header">
       <h1 v-if="!embedded" data-page-title class="page-title">{{ accountPageTitle }}</h1>
       <h2 v-else class="section-title">{{ t('OAuth 凭证与文件', 'OAuth credentials & files') }}</h2>
       <div class="header-actions">
+        <Button v-if="canManageAccounts" variant="outline" @click="alertsOpen = true">
+          <Bell data-icon="inline-start" />{{ t('告警中心', 'Alerts') }}
+          <Badge v-if="health?.unread" variant="destructive">{{ health.unread }}</Badge>
+        </Button>
         <Button v-if="canManageAccounts" variant="outline" @click="openCodexOAuthDialog">
           <LogIn data-icon="inline-start" />
           {{ t('OAuth 登录', 'OAuth Login') }}
@@ -2971,6 +3028,15 @@ onBeforeUnmount(() => {
                       <span class="account-table-email">{{ credentialDisplayName(row) }}</span>
                       <span class="account-table-name">{{ row.name }}</span>
                       <span class="account-table-meta">
+                        <button
+                          v-if="canManageAccounts && isCodexCredential(row) && healthLabel(health?.accounts?.[row.name], t)"
+                          type="button"
+                          class="account-table-chip cursor-pointer hover:underline"
+                          :class="health?.accounts?.[row.name]?.state.saved ? 'is-warning' : 'is-type'"
+                          @click.stop="inspectAlert(row.name, health?.accounts?.[row.name]?.state.auth === 'required')"
+                        >
+                          {{ healthLabel(health?.accounts?.[row.name], t) }}
+                        </button>
                         <span v-for="tag in accountStatusTags(row)" :key="tag.label" class="account-table-chip" :class="tag.tone">
                           {{ tag.label }}
                         </span>
@@ -2983,7 +3049,10 @@ onBeforeUnmount(() => {
                       <small v-if="row.account_type" class="truncate text-xs text-muted-foreground" :title="accountTypeLabel(row.account_type)">{{ accountTypeLabel(row.account_type) }}</small>
                     </div>
                   </TableCell>
-                  <TableCell><span class="account-table-chip is-priority" :title="t(`优先级 ${formatInteger(accountPriority(row))}`, `Priority ${formatInteger(accountPriority(row))}`)">{{ formatInteger(accountPriority(row)) }}</span></TableCell>
+                  <TableCell>
+                    <span class="account-table-chip is-priority" :title="t(`优先级 ${formatInteger(accountPriority(row))}`, `Priority ${formatInteger(accountPriority(row))}`)">{{ formatInteger(accountPriority(row)) }}</span>
+                    <small v-if="canManageAccounts && health?.accounts?.[row.name]?.state.saved" class="block text-muted-foreground">{{ t('基础', 'Base') }} {{ health.accounts[row.name]?.state.base ?? 0 }}</small>
+                  </TableCell>
                   <TableCell v-if="isAntigravityCredential(row)" :colspan="2">
                     <AntigravityQuotaPanel :quota="antigravityQuotas[row.name]" :loading="loadingAntigravityQuotas.has(row.name)" :disabled="row.disabled" :can-refresh="canManageAccounts" @refresh="refreshAccount(row)" />
                   </TableCell>
@@ -3066,7 +3135,11 @@ onBeforeUnmount(() => {
                         </DropdownMenuGroup>
                         <DropdownMenuSeparator v-if="isCredentialMutable(row)" />
                         <DropdownMenuGroup v-if="isCredentialMutable(row)">
-                          <DropdownMenuItem :disabled="isRowActing(row) || isBulkOperationRunning" @select="row.disabled ? confirmEnableAccount(row) : confirmDisableAccount(row)">
+                          <template v-if="isCodexCredential(row)">
+                            <DropdownMenuItem :disabled="isRowActing(row) || isBulkOperationRunning" @select="reauthorize = row"><KeyRound />{{ t('重新授权', 'Reauthorize') }}</DropdownMenuItem>
+                            <DropdownMenuItem :disabled="isRowActing(row) || isBulkOperationRunning" @select="qualityName = row.name"><Activity />{{ t('模型巡检', 'Model checks') }}</DropdownMenuItem>
+                          </template>
+                          <DropdownMenuItem :disabled="isRowActing(row) || isBulkOperationRunning || (!!row.disabled && !!health?.accounts?.[row.name]?.state.auth)" @select="row.disabled ? confirmEnableAccount(row) : confirmDisableAccount(row)">
                             <ShieldCheck v-if="row.disabled" /><PauseCircle v-else />
                             <span>{{ row.disabled ? t('启用', 'Enable') : t('禁用', 'Disable') }}</span>
                           </DropdownMenuItem>

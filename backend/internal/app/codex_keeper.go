@@ -318,10 +318,11 @@ type keeperUsageInfo struct {
 }
 
 type keeperHTTPResult struct {
-	StatusCode *int
-	JSONData   map[string]any
-	Brief      string
-	Error      string
+	ManagementUnauthorized bool
+	StatusCode             *int
+	JSONData               map[string]any
+	Brief                  string
+	Error                  string
 }
 
 type keeperAccountResult struct {
@@ -980,6 +981,8 @@ func (a *App) handleCodexKeeper(w http.ResponseWriter, r *http.Request) error {
 		return forbiddenError("需要管理员权限")
 	}
 	switch {
+	case parts[0] == "health" || len(parts) >= 3 && parts[0] == "accounts" && (parts[2] == "quality-policy" || parts[2] == "quality-runs" || parts[2] == "reauthorize"):
+		return a.healthAPI(w, r, user, parts)
 	case len(parts) == 3 && parts[0] == "accounts" && parts[2] == "priority-default":
 		if err := requireMethod(r, http.MethodPost); err != nil {
 			return err
@@ -2677,7 +2680,37 @@ func (a *App) processKeeperAuthLocked(ctx context.Context, cfg AppConfig, authIn
 	if loadedState, err := a.getKeeperState(ctx, name); err == nil {
 		state = loadedState
 	}
+	health, healthErr := a.storedHealth(ctx, name)
+	if healthErr != nil {
+		result.Result = "network_error"
+		return result
+	}
+	if healthLoginRequired(authInfo) || healthLoginRequired(detail) || health != nil && health.State.Auth != "" {
+		msg := "等待原凭证重新授权"
+		if !cfg.CodexKeeper.DryRun && (!disabled || health == nil || health.State.Auth == "") {
+			_, syncErr := a.recoverUnauthorized(ctx, cfg, name, healthIndex(merged), false)
+			current, _ := a.storedHealth(ctx, name)
+			if syncErr != nil || current == nil || current.State.Auth != "required" || current.Pending != 0 {
+				msg = "凭证认证状态待核对"
+			} else {
+				disabled = true
+			}
+		}
+		if cfg.CodexKeeper.DryRun {
+			msg = "模拟检查：需要重授权"
+		}
+		result.Result = "disabled"
+		if !disabled {
+			result.Result = "network_error"
+		}
+		result.LatestAction = &msg
+		_ = a.upsertKeeperState(ctx, result)
+		return result
+	}
 	recoverableUnauthorizedDisabled := disabled && !quotaPolicy.ManualDisabled && isKeeperRecoverableUnauthorizedDisabledState(state)
+	if cd, e := a.getKeeperCooldown(ctx, name); e != nil || cd != nil {
+		recoverableUnauthorizedDisabled = false
+	}
 	wasDisabled := disabled
 	if disabled && !manualRefresh && !recoverableUnauthorizedDisabled && !quotaPolicy.Paused {
 		result.Result = "disabled"
@@ -2690,8 +2723,10 @@ func (a *App) processKeeperAuthLocked(ctx context.Context, cfg AppConfig, authIn
 		return result
 	}
 	disableInvalid := func(message string) keeperAccountResult {
-		quotaPolicy.CredentialBlocked = true
-		_ = a.saveCodexQuotaPolicy(ctx, name, quotaPolicy)
+		if !cfg.CodexKeeper.DryRun || quotaPolicy.Paused {
+			quotaPolicy.CredentialBlocked = true
+			_ = a.saveCodexQuotaPolicy(ctx, name, quotaPolicy)
+		}
 		action := "刷新发现凭证不可用：" + message
 		if !cfg.CodexKeeper.DryRun {
 			if !disabled {
@@ -2706,12 +2741,8 @@ func (a *App) processKeeperAuthLocked(ctx context.Context, cfg AppConfig, authIn
 					logFn(name + ": 记录巡检禁用来源失败：" + err.Error())
 				}
 			}
-			if !quotaPolicy.Paused {
-				_ = a.setKeeperRemotePriority(ctx, cfg, name, nil)
-			}
 			disabled = true
 			result.Disabled = &disabled
-			result.Priority = nil
 			if quotaPolicy.Paused {
 				low := -1
 				result.Priority = &low
@@ -2730,12 +2761,15 @@ func (a *App) processKeeperAuthLocked(ctx context.Context, cfg AppConfig, authIn
 		return result
 	}
 
-	if keeperString(merged["access_token"]) == "" {
+	if keeperString(merged["access_token"]) == "" && !keeperIsCodexProvider(keeperCredentialProvider(merged)) {
 		return disableInvalid("缺少 access token")
 	}
 
 	usageResult := a.checkKeeperUsage(ctx, cfg, merged)
 	if usageResult.StatusCode == nil {
+		if !cfg.CodexKeeper.DryRun && usageResult.ManagementUnauthorized {
+			_ = a.serviceNotice(ctx, healthInstance(cfg), "management", "管理认证失败，请检查 CPA 管理密钥")
+		}
 		message := "网络检测失败：" + usageResult.Error
 		result.Result = "network_error"
 		result.LastError = &message
@@ -2745,6 +2779,56 @@ func (a *App) processKeeperAuthLocked(ctx context.Context, cfg AppConfig, authIn
 		return result
 	}
 	result.LastStatusCode = usageResult.StatusCode
+	if *usageResult.StatusCode == 401 && !isKeeperTransientWarning(usageResult) {
+		checked, e := a.recoverUnauthorized(ctx, cfg, name, healthIndex(merged), false)
+		// The existing quota guard also runs in dry-run. Keep its independent
+		// credential block until a healthy usage check, without any remote change.
+		if cfg.CodexKeeper.DryRun && quotaPolicy.Paused {
+			return disableInvalid("凭证不可用：HTTP 401")
+		}
+		// Pre-V8 servers can only repeat their existing usage check.
+		if ae, ok := e.(*AppError); ok && ae.Code == "unsupported" {
+			checked = usageResult
+			if !disabled {
+				checked = a.checkKeeperUsage(ctx, cfg, merged)
+			}
+			if checked.StatusCode != nil && *checked.StatusCode == 401 && !isKeeperTransientWarning(checked) {
+				if !disabled {
+					_ = a.serviceNotice(ctx, healthScope(cfg, merged), "legacy401", "旧版 CPA 连续返回 401，凭证需要重新授权")
+				}
+				return disableInvalid("凭证不可用：HTTP 401")
+			}
+		}
+		if healthOK(checked) {
+			usageResult = checked
+			result.LastStatusCode = checked.StatusCode
+		} else {
+			msg := "凭证不可用：HTTP 401，等待认证复核"
+			result.Result = "network_error"
+			if cfg.CodexKeeper.DryRun {
+				msg = "模拟检查：上游 HTTP 401"
+			}
+			if current, _ := a.storedHealth(ctx, name); current != nil && current.State.Auth == "required" && current.Pending == 0 {
+				disabled = true
+				result.Result = "status_disabled"
+				msg = "禁用凭证：凭证不可用，需重新授权"
+			} else if recoverableUnauthorizedDisabled {
+				result.Result = "status_disabled"
+				msg = "禁用凭证：凭证不可用，HTTP 401"
+			}
+			if e != nil && !disabled && !cfg.CodexKeeper.DryRun {
+				msg = "HTTP 401，未能确认续期状态"
+				if e == errHealthManagementAuth {
+					_ = a.serviceNotice(ctx, healthInstance(cfg), "management", "管理认证失败，请检查 CPA 管理密钥")
+				}
+			}
+			result.LastError = &msg
+			result.LatestAction = &msg
+			_ = a.upsertKeeperState(ctx, result)
+			logFn(name + ": " + msg)
+			return result
+		}
+	}
 	if isBadKeeperCredential(usageResult) {
 		message := fmt.Sprintf("凭证不可用：HTTP %d", *usageResult.StatusCode)
 		if usageResult.Brief != "" {
@@ -2840,7 +2924,11 @@ func (a *App) processKeeperAuthLocked(ctx context.Context, cfg AppConfig, authIn
 	}
 
 	var action *keeperPriorityPolicyAction
-	if quotaPolicy.ManualPriority != nil {
+	if health != nil && health.State.restricted() {
+		if !cfg.CodexKeeper.DryRun && health.Pending == 0 && !priorityEqual(result.Priority, health.limit(health.State.Base)) {
+			_ = a.reconcileHealth(ctx, cfg, health)
+		}
+	} else if quotaPolicy.ManualPriority != nil && !cfg.CodexKeeper.DryRun {
 		if keeperEffectivePriority(result.Priority) != *quotaPolicy.ManualPriority {
 			if err := a.setKeeperRemotePriority(ctx, cfg, name, quotaPolicy.ManualPriority); err != nil {
 				message := "同步手动优先级失败：" + err.Error()
@@ -3787,6 +3875,13 @@ func (a *App) uploadKeeperRemoteAuthFile(ctx context.Context, cfg AppConfig, nam
 	if err != nil {
 		return err
 	}
+	health, err := a.storedHealth(ctx, name)
+	if err != nil {
+		return err
+	}
+	if _, waiting := a.health.sessions.Load(name); waiting || health != nil && (health.State.Auth != "" || health.State.restricted() || health.Pending > 0) {
+		return conflictError("凭证有生效中的保护，请使用原凭证重新授权或先核对巡检设置")
+	}
 	if policy.Paused || policy.ManualDisabled || policy.ManualPriority != nil {
 		var document map[string]any
 		if err := json.Unmarshal(content, &document); err != nil {
@@ -4351,7 +4446,7 @@ func (a *App) checkKeeperUsage(ctx context.Context, cfg AppConfig, detail map[st
 	}
 	response, payload, err := a.keeperRequest(ctx, cfg, http.MethodPost, "/v0/management/api-call", nil, body, time.Duration(cfg.CodexKeeper.UsageTimeoutSeconds)*time.Second)
 	if err != nil {
-		return keeperHTTPResult{Error: err.Error()}
+		return keeperHTTPResult{Error: err.Error(), ManagementUnauthorized: response != nil && response.StatusCode == 401}
 	}
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
 		return keeperHTTPResult{Error: fmt.Sprintf("api-call 管理请求失败：HTTP %d", response.StatusCode), Brief: briefPayload(payload)}
@@ -4858,6 +4953,9 @@ func (a *App) setKeeperAccountDisabled(ctx context.Context, authName string, dis
 		return err
 	}
 	provider := keeperCredentialProvider(remote)
+	if !disabled && keeperIsCodexProvider(provider) && a.healthBlocks(ctx, authName) {
+		return conflictError("请先完成原凭证重授权")
+	}
 	// Cooldown is an independent, temporary disable reason. An administrator
 	// enabling the account explicitly should clear only that helper state and
 	// avoid forcing a fresh quota/credential inspection for the toggle.
@@ -4865,6 +4963,15 @@ func (a *App) setKeeperAccountDisabled(ctx context.Context, authName string, dis
 		if cooldown, cooldownErr := a.getKeeperCooldown(ctx, authName); cooldownErr != nil {
 			return cooldownErr
 		} else if cooldown != nil {
+			if keeperIsCodexProvider(provider) {
+				p, e := a.getCodexQuotaPolicy(ctx, authName)
+				if e != nil {
+					return e
+				}
+				if p.Paused || p.CredentialBlocked || p.ManualDisabled {
+					return conflictError("该凭证还受其他暂停条件限制")
+				}
+			}
 			if err := a.setKeeperRemoteDisabled(ctx, cfg, authName, false); err != nil {
 				return err
 			}
@@ -4896,6 +5003,9 @@ func (a *App) setKeeperAccountDisabled(ctx context.Context, authName string, dis
 				return conflictError("额度暂停仍保留，请指定优先级并使用恢复路由操作")
 			}
 			priority := keeperEffectivePriority(keeperIntPtr(remote["priority"]))
+			if h, _ := a.storedHealth(ctx, authName); h != nil && h.State.Saved {
+				priority = keeperEffectivePriority(h.State.Base)
+			}
 			if state.ManualPriority != nil {
 				priority = *state.ManualPriority
 			}
@@ -4949,6 +5059,10 @@ func (a *App) deleteKeeperAccount(ctx context.Context, authName string) error {
 	}
 	_, err = a.db.ExecContext(ctx, `DELETE FROM codex_keeper_auth_states WHERE auth_name = ?`, authName)
 	if err == nil {
+		if _, err = a.db.ExecContext(ctx, "DELETE FROM codex_health WHERE auth_name=?", authName); err != nil {
+			return err
+		}
+		a.health.sessions.Delete(authName)
 		a.deleteCachedKeeperResetCredits(authName)
 		if err := a.recordKeeperDisabledSource(ctx, authName, "", ""); err != nil {
 			return err

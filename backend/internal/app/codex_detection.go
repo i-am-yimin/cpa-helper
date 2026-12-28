@@ -1,0 +1,444 @@
+package app
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"math/rand/v2"
+	"os"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	lmfpd "github.com/Ikaleio/dubias/sdk/go"
+)
+
+type qualitySample struct {
+	Calls      int     `json:"calls"`
+	Tokens     int     `json:"tokens"`
+	Kind       string  `json:"kind"`
+	Round      int     `json:"round"`
+	Verdict    string  `json:"verdict"`
+	Score      *int    `json:"score,omitempty"`
+	Baseline   *int    `json:"baseline,omitempty"`
+	Confidence float64 `json:"confidence,omitempty"`
+	Candidate  string  `json:"candidate,omitempty"`
+	Reference  string  `json:"reference,omitempty"`
+	Reason     string  `json:"reason,omitempty"`
+	Passed     []bool  `json:"passed,omitempty"`
+}
+type qualityReport struct {
+	Model    string            `json:"model"`
+	Started  int64             `json:"started"`
+	Finished int64             `json:"finished"`
+	Calls    int               `json:"calls"`
+	Tokens   int               `json:"tokens"`
+	Samples  []qualitySample   `json:"samples"`
+	Outcome  map[string]string `json:"outcome"`
+	Reason   string            `json:"reason,omitempty"`
+	Version  int64             `json:"version"`
+}
+
+func qualityKinds(p qualityPolicy) []string {
+	var kinds []string
+	if p.Fingerprint {
+		kinds = append(kinds, "fingerprint")
+	}
+	if p.Ability {
+		kinds = append(kinds, "ability")
+	}
+	return kinds
+}
+func qualityBaseline(values []int) *int {
+	if len(values) < 3 {
+		return nil
+	}
+	scores := slices.Clone(values[max(0, len(values)-5):])
+	slices.Sort(scores)
+	n := len(scores)
+	v := (scores[n/2] + scores[(n-1)/2]) / 2
+	return &v
+}
+func scoreQuality(p qualityPolicy, score int, baseline *int) string {
+	if score < p.Pass || baseline != nil && *baseline-score >= p.Drop {
+		return "bad"
+	}
+	return "ok"
+}
+func qualityOutcome(rounds []qualitySample) string {
+	bad := map[string]int{}
+	good := 0
+	for _, r := range rounds {
+		switch r.Verdict {
+		case "ok":
+			good++
+		case "bad":
+			bad[qualityModelID(r.Candidate)]++
+			if bad[qualityModelID(r.Candidate)] >= 2 {
+				return "degraded"
+			}
+		}
+	}
+	if len(rounds) == 1 && good == 1 || good >= 2 {
+		return "healthy"
+	}
+	if len(rounds) == 1 && rounds[0].Verdict == "unknown" {
+		return "unknown"
+	}
+	return "pending"
+}
+func applyQualityResult(prior healthIncident, result string, samples []qualitySample, now int64) healthIncident {
+	next := prior
+	next.Last = now
+	next.Reason = ""
+	blocked := prior.Phase == "pending" || prior.Phase == "degraded" || prior.Phase == "observing" || prior.Phase == "checking"
+	switch result {
+	case "healthy":
+		if blocked {
+			next.Streak++
+			if next.Streak < 2 {
+				next.Phase = "observing"
+				return next
+			}
+		}
+		next.Phase = "healthy"
+		next.Streak = 0
+		if len(samples) == 1 && samples[0].Score != nil {
+			next.History = append(slices.Clone(prior.History), *samples[0].Score)
+			next.History = next.History[max(0, len(next.History)-5):]
+		}
+	case "unknown":
+		next.Streak = 0
+		if blocked {
+			next.Phase = "pending"
+		} else {
+			next.Phase = "unknown"
+		}
+		if len(samples) > 0 {
+			next.Reason = samples[0].Reason
+		}
+	default:
+		next.Phase = result
+		next.Streak = 0
+	}
+	return next
+}
+
+type qualityQuestion struct {
+	prompt, answer string
+	structured     bool
+}
+
+// Parameterized, deterministic answer keys. No execution of model output.
+func qualityQuestions() []qualityQuestion {
+	n, k := rand.IntN(8)+8, rand.IntN(5)+3
+	sum := 0
+	for i := 0; i < n; i++ {
+		if i%3 != 0 {
+			sum += i * k
+		}
+	}
+	a, b := k, n
+	for range 6 {
+		a, b = b, (a+b)%37
+	}
+	var pairs int
+	for x := 1; x <= n; x++ {
+		for y := x + 1; y <= n; y++ {
+			if (x+y)%k == 0 {
+				pairs++
+			}
+		}
+	}
+	var count int
+	for i := 1; i <= n*k; i++ {
+		if (i%3 == 0) != (i%5 == 0) {
+			count++
+		}
+	}
+	return []qualityQuestion{
+		{fmt.Sprintf("What does this Python print? Output the integer only.\nprint(sum(i*%d for i in range(%d) if i%%3))", k, n), strconv.Itoa(sum), false},
+		{fmt.Sprintf("Output only the integer printed by Python:\na,b=%d,%d\nfor i in range(6): a,b=b,(a+b)%%37\nprint(b)", k, n), strconv.Itoa(b), false},
+		{fmt.Sprintf("Count integer pairs 1 <= x < y <= %d such that x+y is divisible by %d. Output only the integer.", n, k), strconv.Itoa(pairs), false},
+		{fmt.Sprintf("From 1 through %d inclusive, how many integers are divisible by exactly one of 3 and 5? Return just the integer.", n*k), strconv.Itoa(count), false},
+		{fmt.Sprintf("Return exactly a JSON object with keys even, odd. Split [%d,%d,%d,%d,%d] into those two arrays in ascending order. No other text.", n+3, n+2, n+4, n, n+1), qualityJSON(n), true},
+	}
+}
+func qualityJSON(n int) string {
+	v := map[string][]int{"even": {}, "odd": {}}
+	for i := n; i < n+5; i++ {
+		k := "even"
+		if i%2 != 0 {
+			k = "odd"
+		}
+		v[k] = append(v[k], i)
+	}
+	raw, _ := json.Marshal(v)
+	return string(raw)
+}
+func (q qualityQuestion) matches(text string) bool {
+	if !q.structured {
+		return strings.TrimSpace(text) == q.answer
+	}
+	var v map[string][]int
+	if json.Unmarshal([]byte(text), &v) != nil {
+		return false
+	}
+	raw, _ := json.Marshal(v)
+	return string(raw) == q.answer
+}
+func (a *App) localDetector(ctx context.Context) (*lmfpd.Detector, error) {
+	a.health.detectorMu.Lock()
+	defer a.health.detectorMu.Unlock()
+	if a.health.detector != nil {
+		return a.health.detector, nil
+	}
+	opt := lmfpd.LoadOptions{}
+	if path := strings.TrimSpace(os.Getenv("CPA_HELPER_DUBIAS_DIR")); path != "" {
+		if strings.Contains(path, "://") {
+			return nil, errors.New("expected local directory")
+		}
+		opt.Sources = []string{path}
+	}
+	d, err := lmfpd.Load(ctx, opt)
+	if err == nil {
+		a.health.detector = d
+	}
+	return d, err
+}
+
+var snapshotSuffix = regexp.MustCompile(`(?:-\d{4}-\d{2}-\d{2}|-latest)$`)
+
+func qualityModelID(s string) string {
+	return snapshotSuffix.ReplaceAllString(strings.ToLower(strings.TrimSpace(s)), "")
+}
+func rankQuality(s *qualitySample, m string, p qualityPolicy, analysis *lmfpd.Analysis) {
+	if analysis == nil || analysis.Prediction == "" || analysis.UsedOutputs != 3 || analysis.Decision != "scored" || analysis.Probability == nil {
+		s.Reason = "insufficient"
+		return
+	}
+	s.Candidate = analysis.Prediction
+	s.Confidence = *analysis.Probability * 100
+	expected := qualityModelID(m)
+	covered := false
+	for _, v := range analysis.Results {
+		if qualityModelID(v.Model) == expected {
+			covered = true
+			break
+		}
+	}
+	if !covered {
+		s.Reason = "unsupported"
+		return
+	}
+	if s.Confidence < float64(p.Confidence) {
+		s.Reason = "low_confidence"
+		return
+	}
+	s.Verdict = "ok"
+	if qualityModelID(analysis.Prediction) != expected {
+		s.Verdict = "bad"
+	}
+}
+
+type modelResult struct {
+	Status string `json:"status"`
+	Model  string `json:"model"`
+	Output []struct {
+		Content []struct {
+			Text string `json:"text"`
+			Type string `json:"type"`
+		} `json:"content"`
+	} `json:"output"`
+	Usage struct {
+		Total int `json:"total_tokens"`
+	} `json:"usage"`
+}
+
+func qualityText(data []byte) (string, int, string) {
+	var outer struct {
+		Status int             `json:"status_code"`
+		Body   json.RawMessage `json:"body"`
+	}
+	if json.Unmarshal(data, &outer) != nil || outer.Status == 0 {
+		return "", 0, "invalid_response"
+	}
+	if outer.Status != 200 {
+		return "", 0, "http_" + strconv.Itoa(outer.Status)
+	}
+	body := strings.TrimSpace(string(outer.Body))
+	if strings.HasPrefix(body, "\"") {
+		if json.Unmarshal(outer.Body, &body) != nil {
+			return "", 0, "invalid_response"
+		}
+	}
+	var answer modelResult
+	if strings.HasPrefix(strings.TrimSpace(body), "{") {
+		if json.Unmarshal([]byte(body), &answer) != nil {
+			return "", 0, "invalid_response"
+		}
+	} else {
+		completed := false
+		for _, line := range strings.Split(body, "\n") {
+			line = strings.TrimSpace(line)
+			if !strings.HasPrefix(line, "data:") {
+				continue
+			}
+			payload := strings.TrimSpace(strings.TrimPrefix(line, "data:"))
+			if payload == "[DONE]" {
+				continue
+			}
+			var ev struct {
+				Type     string      `json:"type"`
+				Response modelResult `json:"response"`
+			}
+			if json.Unmarshal([]byte(payload), &ev) != nil {
+				return "", 0, "truncated"
+			}
+			switch ev.Type {
+			case "response.failed", "response.incomplete", "error":
+				return "", 0, "incomplete"
+			case "response.completed":
+				completed = true
+				answer = ev.Response
+			}
+		}
+		if !completed {
+			return "", 0, "truncated"
+		}
+	}
+	if answer.Status != "completed" {
+		return "", 0, "incomplete"
+	}
+	var buf strings.Builder
+	for _, v := range answer.Output {
+		for _, c := range v.Content {
+			if c.Type == "output_text" {
+				buf.WriteString(c.Text)
+			}
+		}
+	}
+	if strings.TrimSpace(buf.String()) == "" {
+		return "", answer.Usage.Total, "empty"
+	}
+	return buf.String(), answer.Usage.Total, ""
+}
+
+type qualityProbe struct {
+	app    *App
+	cfg    AppConfig
+	h      *codexHealth
+	cycle  int64
+	report *qualityReport
+}
+
+func (q *qualityProbe) ask(ctx context.Context, prompt string) (string, string) {
+	a, h := q.app, q.h
+	if strings.Contains(prompt, "$TOKEN$") {
+		return "", "invalid_prompt"
+	}
+	cfg, err := a.loadConfig(ctx)
+	if err != nil || cfg.CodexKeeper.DryRun || healthInstance(cfg) != healthInstance(q.cfg) {
+		return "", "stopped"
+	}
+	if _, waiting := a.health.sessions.Load(h.Name); waiting {
+		return "", "stopped"
+	}
+	item, err := a.liveHealthTarget(ctx, cfg, h.Name, h.Scope)
+	if errors.Is(err, errHealthManagementAuth) {
+		return "", "management_401"
+	}
+	if err != nil || keeperBool(item["disabled"]) || keeperBool(item["use_siwc"]) || healthLoginRequired(item) {
+		return "", "unavailable"
+	}
+	current, err := a.storedHealth(ctx, h.Name)
+	if err != nil || current == nil || current.Scope != h.Scope || current.Policy.Version != h.Policy.Version || !current.Policy.Enabled || current.State.Auth != "" {
+		return "", "stopped"
+	}
+	req, err := json.Marshal(map[string]any{"model": q.report.Model, "store": false, "stream": true, "instructions": "Follow the requested output format exactly.", "input": []any{map[string]any{"role": "user", "content": []any{map[string]string{"type": "input_text", "text": prompt}}}}})
+	if err != nil || strings.Contains(string(req), "$TOKEN$") {
+		return "", "invalid_prompt"
+	}
+	header := map[string]string{"Authorization": "Bearer $TOKEN$", "Accept": "text/event-stream", "Content-Type": "application/json", "User-Agent": "codex_cli_rs/0.76.0", "originator": "codex_cli_rs"}
+	if id := healthAccountID(item); id != "" {
+		header["Chatgpt-Account-Id"] = id
+	}
+	body := map[string]any{"auth_index": healthIndex(item), "method": "POST", "url": "https://chatgpt.com/backend-api/codex/responses", "header": header, "data": string(req)}
+	r, err := a.db.ExecContext(ctx, `UPDATE codex_checks SET calls=calls+1 WHERE scope=? AND model=? AND cycle=? AND calls<24 AND finished_at=0`, h.Scope, q.report.Model, q.cycle)
+	if err != nil {
+		return "", "budget"
+	}
+	if n, _ := r.RowsAffected(); n != 1 {
+		return "", "budget"
+	}
+	q.report.Calls++
+	cfg.CodexKeeper.CPATimeoutSeconds = 65
+	data, err := a.healthRequest(ctx, cfg, "POST", "requests/api-call", nil, body)
+	if err != nil {
+		if errors.Is(err, errHealthManagementAuth) {
+			return "", "management_401"
+		}
+		return "", "network"
+	}
+	text, tokens, reason := qualityText(data)
+	q.report.Tokens += tokens
+	if reason == "http_401" {
+		_ = a.enqueueHealthRenewal(ctx, cfg, h.Name, healthIndex(item), healthDigest(h.Scope, q.report.Model, strconv.FormatInt(q.cycle, 10)), time.Now())
+	}
+	return text, reason
+}
+func (q *qualityProbe) sample(ctx context.Context, kind string, round int, prior healthIncident) qualitySample {
+	s := qualitySample{Kind: kind, Round: round, Verdict: "unknown"}
+	if kind == "ability" {
+		s.Baseline = qualityBaseline(prior.History)
+		s.Reference = "codex-questions-v1"
+		score := 0
+		for _, task := range qualityQuestions() {
+			text, reason := q.ask(ctx, task.prompt)
+			if reason != "" {
+				s.Reason = reason
+				return s
+			}
+			passed := task.matches(text)
+			s.Passed = append(s.Passed, passed)
+			if passed {
+				score += 20
+			}
+		}
+		s.Score = &score
+		s.Verdict = scoreQuality(q.h.Policy, score, s.Baseline)
+		return s
+	}
+	d, err := q.app.localDetector(ctx)
+	if err != nil {
+		s.Reason = "reference"
+		return s
+	}
+	s.Reference = d.BuiltAt()
+	tasks, err := lmfpd.GenerateChallenges(3)
+	if err != nil {
+		s.Reason = "reference"
+		return s
+	}
+	var outputs []lmfpd.Output
+	for _, task := range tasks {
+		text, reason := q.ask(ctx, task.Prompt)
+		if reason != "" {
+			s.Reason = reason
+			return s
+		}
+		outputs = append(outputs, lmfpd.Output{Text: text, ExpectedCount: task.ExpectedCount})
+	}
+	q.app.health.detectorMu.Lock()
+	analysis, err := d.Analyze(outputs, true)
+	q.app.health.detectorMu.Unlock()
+	if err != nil {
+		s.Reason = "insufficient"
+		return s
+	}
+	rankQuality(&s, q.report.Model, q.h.Policy, analysis)
+	return s
+}

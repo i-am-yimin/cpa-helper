@@ -1335,6 +1335,27 @@ func (a *App) saveUsageMessage(ctx context.Context, raw []byte) (UsageRecord, bo
 	if err != nil {
 		return UsageRecord{}, false, err
 	}
+	var renewalCfg *AppConfig
+	var renewalName, renewalIndex string
+	if normalized.Failed && keeperIsCodexProvider(valueOr(normalized.Provider, "codex")) {
+		var event map[string]any
+		if json.Unmarshal(raw, &event) == nil {
+			renewalName = keeperUsageString(findFirst(event, "auth_name", "authName"))
+			// The usage report's display identifier can fall back to a name
+			// or account ID. Only a real auth index may pin a recovery request.
+			renewalIndex = keeperUsageString(findFirst(event, "auth_index", "authIndex"))
+			fail, _ := event["fail"].(map[string]any)
+			code := toInt(fail["status_code"])
+			if code == 0 {
+				code = toInt(findFirst(event, "status_code", "statusCode"))
+			}
+			if code == 401 && (renewalName != "" || renewalIndex != "") {
+				if cfg, e := a.loadConfig(ctx); e == nil && !cfg.CodexKeeper.DryRun {
+					renewalCfg = &cfg
+				}
+			}
+		}
+	}
 	recordForPrice := usageRecordFromNormalized(normalized)
 	baseCostUSD, costUSD, quotaMultiplier, unpriced := calculateRecordPricing(recordForPrice, prices)
 	billingTier := billedServiceTier(recordForPrice, findMatchingPrice(prices, recordForPrice.Model))
@@ -1398,6 +1419,12 @@ func (a *App) saveUsageMessage(ctx context.Context, raw []byte) (UsageRecord, bo
 		return UsageRecord{}, false, err
 	}
 	id, _ := result.LastInsertId()
+	if renewalCfg != nil {
+		_, err = tx.ExecContext(ctx, `INSERT INTO codex_renewals(event_key,instance,auth_name,auth_index,occurred_at,retry_at) VALUES(?,?,?,?,?,?) ON CONFLICT DO NOTHING`, normalized.DedupeKey, healthInstance(*renewalCfg), renewalName, renewalIndex, normalized.Timestamp.UnixMilli(), time.Now().UnixMilli())
+		if err != nil {
+			return UsageRecord{}, false, err
+		}
+	}
 	if _, err := tx.ExecContext(ctx, `UPDATE usage_ingest_dedup SET usage_record_id = ? WHERE dedupe_key = ?`, id, normalized.DedupeKey); err != nil {
 		return UsageRecord{}, false, err
 	}

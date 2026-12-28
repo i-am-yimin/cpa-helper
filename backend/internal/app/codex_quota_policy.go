@@ -236,6 +236,9 @@ func (a *App) observeCodexQuota(ctx context.Context, cfg AppConfig, name string,
 	if reason := codexQuotaHit(rule, state.Observations); reason != "" && !state.Paused {
 		state.Paused, state.PausedAt, state.Reason = true, &now, reason
 		state.PreviousPriority = keeperIntPtr(remote["priority"])
+		if h, e := a.storedHealth(ctx, name); e == nil && h != nil && h.State.Saved {
+			state.PreviousPriority = h.State.Base
+		}
 		// Do not release an account that was disabled before this guard owned it.
 		state.ManualDisabled = state.ManualDisabled || (keeperBool(remote["disabled"]) && !wasCredentialBlocked)
 		for _, observation := range state.Observations {
@@ -300,12 +303,15 @@ func codexQuotaRecovered(rule codexQuotaRule, state *codexQuotaPolicy) bool {
 // Called only after a successful inspection, under the per-credential lock.
 // Manual priority edits perform their own explicit resume instead.
 func (a *App) restoreCodexQuota(ctx context.Context, cfg AppConfig, name string, state *codexQuotaPolicy, remote map[string]any, accountType *string) (bool, error) {
-	if !state.Paused || state.ManualDisabled || state.CredentialBlocked {
+	if !state.Paused || state.ManualDisabled || state.CredentialBlocked || a.healthBlocks(ctx, name) {
 		return false, nil
 	}
 	rule, err := a.effectiveCodexQuotaRule(ctx, state)
 	if err != nil || !codexQuotaRecovered(rule, state) {
 		return false, err
+	}
+	if cd, e := a.getKeeperCooldown(ctx, name); e != nil || cd != nil {
+		return false, e
 	}
 	planPriority := keeperPriorityForType(accountType, cfg.CodexKeeperPriorityRule)
 	priority := state.ManualPriority
@@ -316,6 +322,11 @@ func (a *App) restoreCodexQuota(ctx context.Context, cfg AppConfig, name string,
 		priority = keeperDisplayPriority(planPriority)
 	}
 	if err := validateCodexManualPriority(*priority); err != nil {
+		return false, err
+	}
+	basePriority := priority
+	priority, err = a.guardedPriority(ctx, cfg, name, basePriority)
+	if err != nil {
 		return false, err
 	}
 	state.SyncState, state.SyncError = "recovering", ""
@@ -356,8 +367,8 @@ func (a *App) restoreCodexQuota(ctx context.Context, cfg AppConfig, name string,
 	recovered.Trigger, recovered.TriggerThreshold, recovered.PreviousPriority = nil, nil, nil
 	// Preserve pre-pause values set outside the panel, including zero, across
 	// later inspections rather than replacing them with a plan default.
-	if recovered.ManualPriority == nil && (planPriority == nil || *priority != *planPriority) {
-		recovered.ManualPriority = priority
+	if recovered.ManualPriority == nil && (planPriority == nil || *basePriority != *planPriority) {
+		recovered.ManualPriority = basePriority
 	}
 	now := time.Now()
 	recovered.SyncState, recovered.SyncError, recovered.SyncedAt = "synced", "", &now
@@ -478,6 +489,16 @@ func (a *App) setCodexManualPriorityLocked(ctx context.Context, cfg AppConfig, n
 	if state.Paused && !resume {
 		return conflictError("此凭证因额度暂停，请使用“保存优先级并恢复路由”")
 	}
+	if resume {
+		if a.healthBlocks(ctx, name) {
+			return conflictError("凭证等待重新授权")
+		}
+		if cd, e := a.getKeeperCooldown(ctx, name); e != nil {
+			return e
+		} else if cd != nil {
+			return conflictError("凭证仍在冷却中")
+		}
+	}
 	if resume && state.ManualDisabled {
 		return conflictError("此凭证另有人工禁用，请先解除人工禁用；额度暂停会继续保留")
 	}
@@ -486,7 +507,18 @@ func (a *App) setCodexManualPriorityLocked(ctx context.Context, cfg AppConfig, n
 	}
 	// Persist manual priority before the remote write; a subsequent inspection
 	// retries this value rather than overwriting it with a plan default.
-	state.ManualPriority, state.SyncState, state.SyncError = &priority, "pending", ""
+	base := priority
+	state.ManualPriority, state.SyncState, state.SyncError = &base, "pending", ""
+	if h, e := a.activeHealth(ctx, cfg, name); e != nil {
+		return e
+	} else if h != nil && h.State.Saved {
+		h.State.Base = &base
+		priority = *h.limit(&base)
+		h.State.Applied = &priority
+		if err = a.saveHealth(ctx, h); err != nil {
+			return err
+		}
+	}
 	if err := a.saveCodexQuotaPolicy(ctx, name, state); err != nil {
 		return err
 	}

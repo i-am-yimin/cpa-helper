@@ -412,6 +412,11 @@ func (a *App) processKeeperCooldownEvent(ctx context.Context, event keeperCooldo
 		a.logKeeperCooldown(fmt.Sprintf("命中冷却规则 #%d，但无法唯一定位凭证（auth_index=%s）", event.RuleIndex+1, event.AuthIndex))
 		return nil
 	}
+	unlock := a.lockCodexAuth(target.Name)
+	defer unlock()
+	if a.healthBlocks(ctx, target.Name) {
+		return nil
+	}
 	now := time.Now().In(appTimeLocation)
 	existing, err := a.getKeeperCooldown(ctx, target.Name)
 	if err != nil {
@@ -606,7 +611,37 @@ func (a *App) restoreExpiredKeeperCooldowns(ctx context.Context, now time.Time) 
 			_ = a.deleteKeeperCooldown(ctx, state.AuthName)
 			continue
 		}
-		if err := a.setKeeperRemoteDisabled(ctx, cfg, state.AuthName, false); err != nil {
+		unlock := a.lockCodexAuth(state.AuthName)
+		p, loadErr := a.getCodexQuotaPolicy(ctx, state.AuthName)
+		if loadErr != nil {
+			unlock()
+			failures[state.AuthName] = loadErr
+			continue
+		}
+		h, loadErr := a.storedHealth(ctx, state.AuthName)
+		if loadErr != nil {
+			failures[state.AuthName] = loadErr
+			unlock()
+			continue
+		}
+		if h != nil && h.State.Auth != "" {
+			// A helper-owned cooldown expired during another pause. Leave
+			// the credential disabled, then allow the last owner to release it.
+			h.State.OwnPause = true
+			if err = a.saveHealth(ctx, h); err != nil {
+				failures[state.AuthName] = err
+				unlock()
+				continue
+			}
+		}
+		if p.ManualDisabled || p.Paused || p.CredentialBlocked || h != nil && h.State.Auth != "" {
+			_ = a.deleteKeeperCooldown(ctx, state.AuthName)
+			unlock()
+			continue
+		}
+		resumeErr := a.setKeeperRemoteDisabled(ctx, cfg, state.AuthName, false)
+		unlock()
+		if err := resumeErr; err != nil {
 			if strings.Contains(err.Error(), "HTTP 404") {
 				_ = a.deleteKeeperCooldown(ctx, state.AuthName)
 				continue

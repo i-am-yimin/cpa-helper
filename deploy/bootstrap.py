@@ -9,7 +9,7 @@ import subprocess
 import sys
 import urllib.request
 
-from group_scheduler import prepare_scheduler, configure_scheduler, check_scheduler, probe_scheduler
+from group_scheduler import core_request, prepare_scheduler, configure_scheduler, check_scheduler, probe_scheduler
 
 ROOT = Path('/opt/ai-gateway')
 SECRET = ROOT / 'secrets' / 'bootstrap.json'
@@ -109,6 +109,34 @@ def configure():
     print('Administrator initialized and CPA-Helper connected to CLIProxyAPI.')
 
 
+def check_codex_capabilities(key):
+    """Check V8 fields without starting a login, refreshing a token or sending a prompt."""
+    try:
+        data, _ = core_request(key, 'GET', '/credentials')
+    except (OSError, ValueError):
+        print('Codex V8 credentials: read unavailable')
+        return
+    if isinstance(data, dict):
+        data = next((data[k] for k in ('files', 'credentials', 'items', 'data', 'value')
+                     if isinstance(data.get(k), list)), None)
+    if not isinstance(data, list):
+        print('Codex V8 credentials: unexpected list format')
+        return
+    codex = [item for item in data if isinstance(item, dict)
+             and str(item.get('type') or item.get('provider')).lower() == 'codex'
+             and not item.get('runtime_only') and not item.get('use_siwc')
+             and item.get('account_type') != 'api_key']
+    if not codex:
+        print('Codex V8 credentials: no eligible sample')
+        return
+    # Only emit field availability, never credentials, IDs, or account details.
+    print('Codex V8 fields: target=%s, adoption=%s, renewal=%s' % (
+        any(c.get('name') and c.get('id') and (c.get('auth_index') or c.get('authIndex'))
+            and isinstance(c.get('disabled'), bool) for c in codex),
+        any(isinstance(c.get('adopted'), bool) for c in codex),
+        any('requires_sign_in' in c or 'renewal_state' in c for c in codex)))
+
+
 def check():
     value = json.loads(SECRET.read_text())
     check_scheduler(value['management_key'])
@@ -124,6 +152,7 @@ def check():
         json.load(response)
     print('Authenticated model endpoint and internal management endpoint passed; model count: %d'
           % len(models.get('data', [])))
+    check_codex_capabilities(value['management_key'])
     probe_scheduler(ROOT, value['probe_api_key'], models)
 
 
