@@ -22,6 +22,7 @@ type CollectorRunner struct {
 	stop             chan struct{}
 	done             chan struct{}
 	lastRemoteSyncAt time.Time
+	lastIdleWriteAt  time.Time
 }
 
 type collectorPatch struct {
@@ -112,9 +113,9 @@ func (r *CollectorRunner) loop() {
 		}
 
 		now := time.Now()
-		_ = r.updateState(ctx, collectorPatch{Running: boolPtr(true), LastPollAt: &now})
 		messages, err := consumeRespQueue(ctx, collector)
 		if err != nil {
+			_ = r.updateState(ctx, collectorPatch{Running: boolPtr(true), LastPollAt: &now})
 			r.setCollectorError(err, durationSeconds(collector.RetryIntervalSeconds))
 			continue
 		}
@@ -133,13 +134,23 @@ func (r *CollectorRunner) loop() {
 		}
 		inserted += r.replayUsageDLQ(ctx, cfg)
 		successAt := time.Now()
-		emptyError := ""
-		_ = r.updateState(ctx, collectorPatch{
-			Running:       boolPtr(true),
-			LastSuccessAt: &successAt,
-			LastError:     &emptyError,
-			RecordsDelta:  inserted,
-		})
+		// Throttle idle collector_state DB writes to once every 30s when 0 records arrived.
+		shouldPersist := inserted > 0 || r.lastIdleWriteAt.IsZero() || successAt.Sub(r.lastIdleWriteAt) >= 30*time.Second
+		if shouldPersist {
+			r.lastIdleWriteAt = successAt
+			emptyError := ""
+			_ = r.updateState(ctx, collectorPatch{
+				Running:       boolPtr(true),
+				LastPollAt:    &now,
+				LastSuccessAt: &successAt,
+				LastError:     &emptyError,
+				RecordsDelta:  inserted,
+			})
+		}
+		if inserted > 0 {
+			r.app.publishEvent("usage.updated", map[string]any{"inserted": inserted}, false, 0)
+			r.app.publishEvent("collector.status", map[string]any{"inserted": inserted}, true, 0)
+		}
 		if r.sleepOrStop(durationSeconds(collector.PollIntervalSeconds)) {
 			return
 		}

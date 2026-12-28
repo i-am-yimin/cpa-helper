@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 )
@@ -57,10 +58,37 @@ func (p *codexQuotaPolicy) configuredRule() codexQuotaRule {
 func (a *App) lockCodexAuth(name string) func() {
 	// Global edits cannot race a resume checked against the previous global rule.
 	a.codexPolicyMu.RLock()
-	value, _ := a.codexAuthLocks.LoadOrStore(name, &sync.Mutex{})
-	mu := value.(*sync.Mutex)
-	mu.Lock()
-	return func() { mu.Unlock(); a.codexPolicyMu.RUnlock() }
+	unlockStripe := a.codexAuthLocker().Lock(name)
+	return func() { unlockStripe(); a.codexPolicyMu.RUnlock() }
+}
+
+func (a *App) batchCodexQuotaPolicies(ctx context.Context) (map[string]*codexQuotaPolicy, *codexQuotaPolicy, error) {
+	rows, err := a.db.QueryContext(ctx, `SELECT auth_name, policy_json FROM codex_quota_policies`)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer rows.Close()
+	policies := make(map[string]*codexQuotaPolicy)
+	global := &codexQuotaPolicy{Mode: "off"}
+	for rows.Next() {
+		var name, raw string
+		if err := rows.Scan(&name, &raw); err != nil {
+			return nil, nil, err
+		}
+		state := &codexQuotaPolicy{Mode: "inherit"}
+		if name == "" {
+			state.Mode = "off"
+		}
+		if strings.TrimSpace(raw) != "" {
+			_ = json.Unmarshal([]byte(raw), state)
+		}
+		if name == "" {
+			global = state
+		} else {
+			policies[name] = state
+		}
+	}
+	return policies, global, rows.Err()
 }
 
 func (a *App) getCodexQuotaPolicy(ctx context.Context, name string) (*codexQuotaPolicy, error) {

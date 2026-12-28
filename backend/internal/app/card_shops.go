@@ -8,15 +8,65 @@ import (
 	"os"
 	"sort"
 	"strings"
+	"sync"
 	"time"
+
+	"golang.org/x/sync/singleflight"
 )
 
 const (
 	defaultCardShopsURL     = "https://ldxp.qizhang.org/api/shops"
 	cardShopsTimeout        = 10 * time.Second
+	cardShopsCacheTTL       = 2 * time.Minute
 	maxCardShopTags         = 30
 	maxCardShopTagRuneCount = 32
 )
+
+type cardShopsCache struct {
+	mu        sync.RWMutex
+	sourceURL string
+	shops     []map[string]any
+	fetchedAt time.Time
+	flight    singleflight.Group
+}
+
+func (c *cardShopsCache) get(ctx context.Context, force bool) ([]map[string]any, time.Time, error) {
+	sourceURL := cardShopsSourceURL()
+	if !force {
+		c.mu.RLock()
+		if c.sourceURL == sourceURL && !c.fetchedAt.IsZero() && time.Since(c.fetchedAt) < cardShopsCacheTTL {
+			shops := c.shops
+			fetchedAt := c.fetchedAt
+			c.mu.RUnlock()
+			return shops, fetchedAt, nil
+		}
+		c.mu.RUnlock()
+	}
+	result, err, _ := c.flight.Do(sourceURL, func() (any, error) {
+		shops, err := fetchCardShops(ctx)
+		if err != nil {
+			return nil, err
+		}
+		now := time.Now()
+		c.mu.Lock()
+		c.sourceURL = sourceURL
+		c.shops = shops
+		c.fetchedAt = now
+		c.mu.Unlock()
+		return struct {
+			shops     []map[string]any
+			fetchedAt time.Time
+		}{shops: shops, fetchedAt: now}, nil
+	})
+	if err != nil {
+		return nil, time.Time{}, err
+	}
+	entry := result.(struct {
+		shops     []map[string]any
+		fetchedAt time.Time
+	})
+	return entry.shops, entry.fetchedAt, nil
+}
 
 type cardShopsResponse struct {
 	Shops     []map[string]any `json:"shops"`
@@ -48,13 +98,14 @@ func (a *App) handleCardShops(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 
-	shops, err := fetchCardShops(r.Context())
+	force := strings.EqualFold(strings.TrimSpace(r.URL.Query().Get("refresh")), "true") || r.URL.Query().Get("refresh") == "1"
+	shops, fetchedAt, err := a.cardShopsCache.get(r.Context(), force)
 	if err != nil {
 		return err
 	}
 	writeJSON(w, http.StatusOK, cardShopsResponse{
 		Shops:     shops,
-		FetchedAt: apiDateTime(time.Now()),
+		FetchedAt: apiDateTime(fetchedAt),
 	})
 	return nil
 }

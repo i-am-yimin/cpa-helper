@@ -7,7 +7,10 @@ import (
 	"net/http"
 	"sort"
 	"strings"
+	"sync"
 	"time"
+
+	"golang.org/x/sync/errgroup"
 )
 
 const modelListTimeout = 8 * time.Second
@@ -149,32 +152,42 @@ func (a *App) availableModelsForUser(ctx context.Context, userID int) (Available
 		return AvailableModelsResponse{}, err
 	}
 	modelsByID := map[string]AvailableModelItem{}
+	var mu sync.Mutex
+	var eg errgroup.Group
+	eg.SetLimit(8)
 	for _, binding := range queryable {
-		source := availableModelSource(binding)
-		models, err := fetchAvailableModelItems(ctx, cfg, *binding.APIKey)
-		if err != nil {
-			response.Errors = append(response.Errors, AvailableModelKeyError{
-				APIKeyHash:    source.APIKeyHash,
-				APIKeyPreview: source.APIKeyPreview,
-				Description:   source.Description,
-				Message:       err.Error(),
-			})
-			continue
-		}
-		for _, raw := range models {
-			model := parseAvailableModel(raw, source)
-			if model == nil {
-				continue
+		binding := binding
+		eg.Go(func() error {
+			source := availableModelSource(binding)
+			models, err := fetchAvailableModelItems(ctx, cfg, *binding.APIKey)
+			mu.Lock()
+			defer mu.Unlock()
+			if err != nil {
+				response.Errors = append(response.Errors, AvailableModelKeyError{
+					APIKeyHash:    source.APIKeyHash,
+					APIKeyPreview: source.APIKeyPreview,
+					Description:   source.Description,
+					Message:       err.Error(),
+				})
+				return nil
 			}
-			existing, ok := modelsByID[model.ID]
-			if !ok {
-				modelsByID[model.ID] = *model
-				continue
+			for _, raw := range models {
+				model := parseAvailableModel(raw, source)
+				if model == nil {
+					continue
+				}
+				existing, ok := modelsByID[model.ID]
+				if !ok {
+					modelsByID[model.ID] = *model
+					continue
+				}
+				mergeAvailableModel(&existing, *model)
+				modelsByID[model.ID] = existing
 			}
-			mergeAvailableModel(&existing, *model)
-			modelsByID[model.ID] = existing
-		}
+			return nil
+		})
 	}
+	_ = eg.Wait()
 	if len(response.Errors) > 0 && len(modelsByID) == 0 {
 		messages := make([]string, 0, len(response.Errors))
 		for _, item := range response.Errors {

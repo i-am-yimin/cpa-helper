@@ -11,6 +11,7 @@ import (
 	"cpa-helper/backend/internal/security"
 	"github.com/coreos/go-oidc/v3/oidc"
 	"golang.org/x/oauth2"
+	"golang.org/x/sync/singleflight"
 )
 
 const oidcFlowTTL = 5 * time.Minute
@@ -50,45 +51,59 @@ type oidcRuntime struct {
 	logoutURL string
 }
 
+var oidcDiscoveryFlight singleflight.Group
+
 func (a *App) oidcRuntime(ctx context.Context, cfg OIDCConfig) (*oidcRuntime, error) {
-	a.oidcMu.Lock()
-	defer a.oidcMu.Unlock()
 	key := oidcConfigHash(cfg)
+	a.oidcMu.Lock()
 	if a.oidcClient != nil && a.oidcClient.key == key && time.Now().Before(a.oidcClient.expires) {
-		return a.oidcClient, nil
+		client := a.oidcClient
+		a.oidcMu.Unlock()
+		return client, nil
 	}
-	p, err := oidc.NewProvider(oidc.ClientContext(ctx, oidcHTTPClient), cfg.Issuer)
-	if err != nil {
-		return nil, appError("oidc_unavailable", http.StatusBadGateway, "无法读取 OIDC 服务配置")
-	}
-	var metadata struct {
-		LogoutURL   string `json:"end_session_endpoint"`
-		JWKSURL     string `json:"jwks_uri"`
-		UserInfoURL string `json:"userinfo_endpoint"`
-	}
-	if err := p.Claims(&metadata); err != nil {
-		return nil, err
-	}
-	endpoint := p.Endpoint()
-	if endpoint.AuthURL == "" || endpoint.TokenURL == "" || metadata.JWKSURL == "" {
-		return nil, appError("oidc_invalid_provider", http.StatusBadGateway, "OIDC 服务配置缺少必要端点")
-	}
-	logoutURL := firstNonBlank(cfg.LogoutURL, metadata.LogoutURL)
-	for _, target := range []string{endpoint.AuthURL, endpoint.TokenURL, logoutURL, metadata.JWKSURL, metadata.UserInfoURL} {
-		if _, err := normalizeOIDCEndpoint(target, "OIDC 端点"); err != nil {
+	a.oidcMu.Unlock()
+
+	// Perform 10s OIDC discovery outside oidcMu with singleflight deduplication.
+	result, err, _ := oidcDiscoveryFlight.Do(key, func() (any, error) {
+		p, err := oidc.NewProvider(oidc.ClientContext(ctx, oidcHTTPClient), cfg.Issuer)
+		if err != nil {
+			return nil, appError("oidc_unavailable", http.StatusBadGateway, "无法读取 OIDC 服务配置")
+		}
+		var metadata struct {
+			LogoutURL   string `json:"end_session_endpoint"`
+			JWKSURL     string `json:"jwks_uri"`
+			UserInfoURL string `json:"userinfo_endpoint"`
+		}
+		if err := p.Claims(&metadata); err != nil {
 			return nil, err
 		}
+		endpoint := p.Endpoint()
+		if endpoint.AuthURL == "" || endpoint.TokenURL == "" || metadata.JWKSURL == "" {
+			return nil, appError("oidc_invalid_provider", http.StatusBadGateway, "OIDC 服务配置缺少必要端点")
+		}
+		logoutURL := firstNonBlank(cfg.LogoutURL, metadata.LogoutURL)
+		for _, target := range []string{endpoint.AuthURL, endpoint.TokenURL, logoutURL, metadata.JWKSURL, metadata.UserInfoURL} {
+			if _, err := normalizeOIDCEndpoint(target, "OIDC 端点"); err != nil {
+				return nil, err
+			}
+		}
+		client := &oidcRuntime{
+			key: key, expires: time.Now().Add(time.Hour), provider: p,
+			verifier: p.Verifier(&oidc.Config{ClientID: cfg.ClientID}),
+			oauth: oauth2.Config{ClientID: cfg.ClientID, ClientSecret: cfg.ClientSecret,
+				RedirectURL: cfg.PublicURL + "/oidc/callback", Endpoint: endpoint,
+				Scopes: []string{oidc.ScopeOpenID, "profile", "email"}},
+			logoutURL: logoutURL,
+		}
+		a.oidcMu.Lock()
+		a.oidcClient = client
+		a.oidcMu.Unlock()
+		return client, nil
+	})
+	if err != nil {
+		return nil, err
 	}
-	client := &oidcRuntime{
-		key: key, expires: time.Now().Add(time.Hour), provider: p,
-		verifier: p.Verifier(&oidc.Config{ClientID: cfg.ClientID}),
-		oauth: oauth2.Config{ClientID: cfg.ClientID, ClientSecret: cfg.ClientSecret,
-			RedirectURL: cfg.PublicURL + "/oidc/callback", Endpoint: endpoint,
-			Scopes: []string{oidc.ScopeOpenID, "profile", "email"}},
-		logoutURL: logoutURL,
-	}
-	a.oidcClient = client
-	return client, nil
+	return result.(*oidcRuntime), nil
 }
 
 type oidcFlow struct {

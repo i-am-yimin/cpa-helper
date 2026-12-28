@@ -8,6 +8,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -128,7 +129,20 @@ func (tx *Tx) ForUpdate() string {
 
 // Both schemas store flags as 0/1. This keeps existing SQL predicates and migration values identical.
 func argsFor(args []any, postgres bool) []any {
-	if !postgres {
+	if !postgres || len(args) == 0 {
+		return args
+	}
+	hasBool := false
+	for _, value := range args {
+		switch value.(type) {
+		case bool, *bool, sql.NullBool:
+			hasBool = true
+		}
+		if hasBool {
+			break
+		}
+	}
+	if !hasBool {
 		return args
 	}
 	out := append([]any(nil), args...)
@@ -161,18 +175,33 @@ func argsFor(args []any, postgres bool) []any {
 	return out
 }
 
-var julianPredicate = regexp.MustCompile("julianday\\(([^()]+)\\)")
+var (
+	julianPredicate   = regexp.MustCompile("julianday\\(([^()]+)\\)")
+	pgQueryCache      sync.Map
+	pgQueryCacheCount int64
+)
 
 func queryFor(query string, postgres bool) string {
 	if !postgres {
 		return query
 	}
+	if cached, ok := pgQueryCache.Load(query); ok {
+		return cached.(string)
+	}
 	// Runtime uses julianday only for expiry comparisons, never for stored values.
 	// A cast of the literal 'now' is frozen when PostgreSQL prepares a statement.
 	// CURRENT_TIMESTAMP is evaluated for each transaction, so expiring cards stay correct.
-	query = strings.ReplaceAll(query, "julianday('now')", "EXTRACT(EPOCH FROM CURRENT_TIMESTAMP)")
-	query = julianPredicate.ReplaceAllString(query, "EXTRACT(EPOCH FROM ($1)::timestamptz)")
-	return Rebind(query)
+	rewritten := query
+	if strings.Contains(rewritten, "julianday(") {
+		rewritten = strings.ReplaceAll(rewritten, "julianday('now')", "EXTRACT(EPOCH FROM CURRENT_TIMESTAMP)")
+		rewritten = julianPredicate.ReplaceAllString(rewritten, "EXTRACT(EPOCH FROM ($1)::timestamptz)")
+	}
+	rewritten = Rebind(rewritten)
+	// Bound cache growth on dynamic IN (...) queries while caching all hot prepared patterns.
+	if len(query) <= 4096 {
+		pgQueryCache.Store(query, rewritten)
+	}
+	return rewritten
 }
 
 // Rebind converts positional parameters, skipping SQL strings, identifiers and comments.

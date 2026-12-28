@@ -122,6 +122,7 @@ func TestOIDCBrowserErrorPaths(t *testing.T) {
 	if err := a.db.Close(); err != nil {
 		t.Fatal(err)
 	}
+	a.invalidateConfigCache()
 	rec := oidcTestRequest(t, a, "GET", "/oidc/callback", nil, nil)
 	if rec.Code != http.StatusInternalServerError {
 		t.Fatalf("database error: %d", rec.Code)

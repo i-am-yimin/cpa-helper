@@ -25,6 +25,7 @@ import (
 	"time"
 
 	"cpa-helper/backend/internal/app/web"
+	"cpa-helper/backend/internal/core"
 	"cpa-helper/backend/internal/platform/cpahttp"
 	"cpa-helper/backend/internal/platform/database"
 	"cpa-helper/backend/internal/security"
@@ -81,7 +82,8 @@ type App struct {
 	groupSchedulerCancel      context.CancelFunc
 	groupSchedulerDone        chan struct{}
 	codexPolicyMu             sync.RWMutex
-	codexAuthLocks            sync.Map
+	codexAuthLockerOnce       sync.Once
+	codexAuthLockerVal        *core.StripedLocker
 	codexPolicyCancel         context.CancelFunc
 	codexPolicyDone           chan struct{}
 	usageCache                usageQueryCache
@@ -98,6 +100,12 @@ type App struct {
 	health                    healthRuntime
 	loginLimiterOnce          sync.Once
 	loginLimiter              *security.AuthRateLimiter
+	configCache               atomic.Pointer[AppConfig]
+	readyVerified             atomic.Bool
+	eventsOnce                sync.Once
+	eventsBus                 *core.EventBus
+	cardShopsCache            cardShopsCache
+	keeperLogPruneAt          atomic.Int64
 }
 
 type AppError struct {
@@ -270,6 +278,7 @@ func (a *App) Close() {
 	if a.usageMaintenance != nil {
 		a.usageMaintenance.Stop()
 	}
+	a.invalidateConfigCache()
 	if a.db != nil {
 		a.db.Close()
 	}
@@ -361,6 +370,7 @@ func (a *App) Routes() http.Handler {
 		return nil
 	}))
 
+	mux.HandleFunc("GET /api/events", a.wrap(a.handleEvents))
 	mux.HandleFunc("/api/auth/", a.wrap(a.handleAuth))
 	mux.HandleFunc("/cas/", a.wrap(a.handleCAS))
 	mux.HandleFunc("/oidc/", a.wrap(a.handleOIDCBrowser))
@@ -430,6 +440,54 @@ func (a *App) wrap(fn handlerFunc) http.HandlerFunc {
 	}
 }
 
+func (a *App) eventBus() *core.EventBus {
+	a.eventsOnce.Do(func() {
+		a.eventsBus = core.NewEventBus()
+	})
+	return a.eventsBus
+}
+
+func (a *App) publishEvent(topic string, payload any, adminOnly bool, userID int) {
+	if a == nil {
+		return
+	}
+	a.eventBus().Publish(topic, payload, adminOnly, userID)
+}
+
+func (a *App) handleEvents(w http.ResponseWriter, r *http.Request) error {
+	user, err := a.readyUser(r.Context(), r)
+	if err != nil {
+		return err
+	}
+	a.eventBus().ServeSSE(w, r, user.IsAdmin, user.ID)
+	return nil
+}
+
+func (a *App) codexAuthLocker() *core.StripedLocker {
+	a.codexAuthLockerOnce.Do(func() {
+		a.codexAuthLockerVal = core.NewStripedLocker(256)
+	})
+	return a.codexAuthLockerVal
+}
+
+func (a *App) invalidateConfigCache() {
+	a.configCache.Store(nil)
+}
+
+func cloneAppConfig(src AppConfig) AppConfig {
+	out := src
+	if src.CodexKeeperPriorityRule != nil {
+		out.CodexKeeperPriorityRule = clonePriorityRules(src.CodexKeeperPriorityRule)
+	}
+	if src.CodexKeeper.CooldownRules != nil {
+		out.CodexKeeper.CooldownRules = append([]KeeperCooldownRule(nil), src.CodexKeeper.CooldownRules...)
+	}
+	if src.ModelRequestExtraEndpoints != nil {
+		out.ModelRequestExtraEndpoints = append([]ModelRequestExtraEndpoint(nil), src.ModelRequestExtraEndpoints...)
+	}
+	return out
+}
+
 func (a *App) getLoginLimiter() *security.AuthRateLimiter {
 	a.loginLimiterOnce.Do(func() {
 		a.loginLimiter = security.NewAuthRateLimiter(20, 30)
@@ -497,11 +555,58 @@ func withCORS(next http.Handler) http.Handler {
 	})
 }
 
+var timePresenceCache sync.Map
+
+func typeMayContainTime(t reflect.Type) bool {
+	if t == nil {
+		return false
+	}
+	if cached, ok := timePresenceCache.Load(t); ok {
+		return cached.(bool)
+	}
+	visited := make(map[reflect.Type]bool)
+	res := computeTypeMayContainTime(t, visited)
+	timePresenceCache.Store(t, res)
+	return res
+}
+
+func computeTypeMayContainTime(t reflect.Type, visited map[reflect.Type]bool) bool {
+	if t == nil {
+		return false
+	}
+	if t == timeType {
+		return true
+	}
+	if visited[t] {
+		return false
+	}
+	visited[t] = true
+	switch t.Kind() {
+	case reflect.Interface:
+		return true
+	case reflect.Pointer, reflect.Slice, reflect.Array:
+		return computeTypeMayContainTime(t.Elem(), visited)
+	case reflect.Map:
+		return computeTypeMayContainTime(t.Elem(), visited)
+	case reflect.Struct:
+		for i := 0; i < t.NumField(); i++ {
+			if computeTypeMayContainTime(t.Field(i).Type, visited) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func writeJSON(w http.ResponseWriter, status int, value any) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(status)
 	encoder := json.NewEncoder(w)
 	encoder.SetEscapeHTML(false)
+	if value == nil || !typeMayContainTime(reflect.TypeOf(value)) {
+		_ = encoder.Encode(value)
+		return
+	}
 	_ = encoder.Encode(apiJSONValue(value))
 }
 
@@ -712,11 +817,7 @@ type AppConfig struct {
 	SessionSecret              string                      `json:"session_secret"`
 }
 
-func defaultConfig() (AppConfig, error) {
-	secret, err := createSecret()
-	if err != nil {
-		return AppConfig{}, err
-	}
+func defaultConfigNoSecret() AppConfig {
 	return AppConfig{
 		Collector: CollectorConfig{
 			Enabled:              false,
@@ -759,10 +860,19 @@ func defaultConfig() (AppConfig, error) {
 			DefaultLogin:    false,
 			AutoCreateUsers: true,
 		},
-		OIDC:          OIDCConfig{UsernameClaim: "preferred_username", AutoCreateUsers: true},
-		NewUserQuota:  NewUserQuotaConfig{},
-		SessionSecret: secret,
-	}, nil
+		OIDC:         OIDCConfig{UsernameClaim: "preferred_username", AutoCreateUsers: true},
+		NewUserQuota: NewUserQuotaConfig{},
+	}
+}
+
+func defaultConfig() (AppConfig, error) {
+	secret, err := createSecret()
+	if err != nil {
+		return AppConfig{}, err
+	}
+	cfg := defaultConfigNoSecret()
+	cfg.SessionSecret = secret
+	return cfg, nil
 }
 
 func clonePriorityRules(input map[string]int) map[string]int {
@@ -776,6 +886,9 @@ func clonePriorityRules(input map[string]int) map[string]int {
 }
 
 func (a *App) loadConfig(ctx context.Context) (AppConfig, error) {
+	if cached := a.configCache.Load(); cached != nil {
+		return cloneAppConfig(*cached), nil
+	}
 	row := a.db.QueryRowContext(ctx, `
 		SELECT collector_enabled, cliaproxy_url, management_key, queue_name, batch_size,
 		       poll_interval_seconds, retry_interval_seconds, codex_keeper_settings,
@@ -803,9 +916,15 @@ func (a *App) loadConfig(ctx context.Context) (AppConfig, error) {
 		}
 		return AppConfig{}, err
 	}
-	cfg, err := defaultConfig()
-	if err != nil {
-		return AppConfig{}, err
+	cfg := defaultConfigNoSecret()
+	if strings.TrimSpace(sessionSecret) != "" {
+		cfg.SessionSecret = sessionSecret
+	} else {
+		secret, err := createSecret()
+		if err != nil {
+			return AppConfig{}, err
+		}
+		cfg.SessionSecret = secret
 	}
 	cfg.Collector = CollectorConfig{
 		Enabled:              collectorEnabled,
@@ -869,6 +988,8 @@ func (a *App) loadConfig(ctx context.Context) (AppConfig, error) {
 		DailyUSD:  newUserQuotaDailyUSD,
 		WeeklyUSD: newUserQuotaWeeklyUSD,
 	}
+	stored := cloneAppConfig(cfg)
+	a.configCache.Store(&stored)
 	return cfg, nil
 }
 
@@ -947,10 +1068,15 @@ func (a *App) saveConfig(ctx context.Context, cfg AppConfig) error {
 		    new_user_quota_monthly_usd = 0, new_user_quota_lifetime_usd = 0, session_secret = ?, updated_at = ?
 		WHERE id = 1
 	`, cfg.Collector.Enabled, strings.TrimRight(strings.TrimSpace(cfg.Collector.CLIProxyURL), "/"), strings.TrimSpace(cfg.Collector.ManagementKey), strings.TrimSpace(cfg.Collector.QueueName), cfg.Collector.BatchSize, cfg.Collector.PollIntervalSeconds, cfg.Collector.RetryIntervalSeconds, string(keeperBytes), string(rulesBytes), cfg.PricingSyncProxy.Enabled, strings.TrimSpace(cfg.PricingSyncProxy.ProxyURL), strings.TrimRight(strings.TrimSpace(cfg.ModelRequestURL), "/"), string(extraEndpointBytes), strings.TrimSpace(cfg.CPAMCURL), nonBlank(strings.TrimSpace(cfg.BrandNameZH), defaultBrandNameZH), nonBlank(strings.TrimSpace(cfg.BrandNameEN), defaultBrandNameEN), nonBlank(strings.TrimSpace(cfg.BrandSubtitleZH), defaultBrandSubtitleZH), nonBlank(strings.TrimSpace(cfg.BrandSubtitleEN), defaultBrandSubtitleEN), cfg.AllowUserAccountStatus, cfg.AllowUserUsageHistory, cfg.UsageDetailRetentionDays, cfg.CAS.Enabled, cfg.CAS.DefaultLogin, strings.TrimSpace(cfg.CAS.BaseURL), strings.TrimSpace(cfg.CAS.ValidationURL), strings.TrimSpace(cfg.CAS.ValidationHost), strings.TrimSpace(cfg.CAS.PublicURL), cfg.CAS.AutoCreateUsers, string(oidcBytes), defaultSSOLogin(cfg), cfg.NewUserQuota.Unlimited, cfg.NewUserQuota.DailyUSD, cfg.NewUserQuota.WeeklyUSD, cfg.SessionSecret, dbTime(time.Now()))
+	if err == nil {
+		stored := cloneAppConfig(cfg)
+		a.configCache.Store(&stored)
+	}
 	return err
 }
 
 func (a *App) runMigrations(ctx context.Context) error {
+	a.invalidateConfigCache()
 	if a.db.Postgres {
 		return a.runPostgresMigrations(ctx)
 	}

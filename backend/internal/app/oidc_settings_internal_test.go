@@ -98,6 +98,7 @@ func TestOIDCMigrationPreservesCASDefaultAndUsers(t *testing.T) {
 	if _, err := a.db.Exec("UPDATE app_settings SET cas_enabled = 1, cas_default_login = 1, cas_base_url = 'https://cas.example.test', cas_public_url = 'https://helper.example.test'"); err != nil {
 		t.Fatal(err)
 	}
+	a.invalidateConfigCache()
 	if err := a.runMigrations(context.Background()); err != nil {
 		t.Fatal(err)
 	}

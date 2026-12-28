@@ -26,6 +26,7 @@ import (
 	"unicode"
 
 	"github.com/google/uuid"
+	"golang.org/x/sync/errgroup"
 )
 
 const (
@@ -860,7 +861,12 @@ func (a *App) appendKeeperLogFile(timestamp time.Time, line string) error {
 	if closeErr != nil {
 		return closeErr
 	}
-	return a.pruneKeeperLogFiles()
+	nowUnix := timestamp.Unix()
+	lastPrune := a.keeperLogPruneAt.Load()
+	if nowUnix-lastPrune >= 600 && a.keeperLogPruneAt.CompareAndSwap(lastPrune, nowUnix) {
+		return a.pruneKeeperLogFiles()
+	}
+	return nil
 }
 
 func (a *App) loadKeeperLogLines(limit int) ([]string, error) {
@@ -1364,10 +1370,35 @@ func keeperSettingsResponse(cfg AppConfig) map[string]any {
 }
 
 func (a *App) keeperAccountResponses(accounts []keeperAccount, windowUsages map[string]keeperQuotaWindowUsagePair) []keeperAccountResponse {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	policiesByName, globalPolicy, batchErr := a.batchCodexQuotaPolicies(ctx)
+
 	responses := make([]keeperAccountResponse, 0, len(accounts))
 	for _, account := range accounts {
 		usage := windowUsages[account.Name]
-		quotaPolicy := a.codexQuotaPolicyForAccount(account)
+		var quotaPolicy *codexQuotaPolicy
+		if keeperIsCodexProvider(account.Provider) {
+			if batchErr != nil {
+				quotaPolicy = &codexQuotaPolicy{SyncState: "unknown", SyncError: "无法读取额度暂停状态"}
+			} else {
+				state := policiesByName[account.Name]
+				if state == nil {
+					state = &codexQuotaPolicy{Mode: "inherit"}
+				} else {
+					copied := *state
+					state = &copied
+				}
+				var rule codexQuotaRule
+				if state.Mode == "inherit" && globalPolicy != nil {
+					rule = globalPolicy.configuredRule()
+				} else {
+					rule = state.configuredRule()
+				}
+				state.EffectiveRule = &rule
+				quotaPolicy = state
+			}
+		}
 		responses = append(responses, keeperAccountResponse{
 			QuotaPolicy:            quotaPolicy,
 			Name:                   account.Name,
@@ -1959,55 +1990,86 @@ func (a *App) executeKeeperRunWithOptions(ctx context.Context, options keeperRun
 		}
 		return stats, detail, nil
 	}
-	for _, item := range filtered {
-		name := keeperString(item["name"])
-		locked := false
-		if options.TryLockAuthName != nil && name != "" {
-			if !options.TryLockAuthName(options.Mode, name) {
-				stats.Skipped++
-				logFn(name + ": 正在其他 Keeper 任务处理中，跳过")
-				continue
-			}
-			locked = true
-		}
-		unlock := func() {
-			if locked && options.UnlockAuthName != nil {
-				options.UnlockAuthName(name)
-				locked = false
-			}
-		}
-		if locked && options.UseRefreshCache {
-			cutoff := time.Now().In(appTimeLocation).Add(-keeperRefreshCacheDuration(cfg))
-			cached, err := a.keeperAuthCheckedSince(ctx, name, cutoff)
-			if err != nil {
-				unlock()
-				if runID > 0 {
-					_ = a.finishKeeperRun(ctx, runID, "failed", err.Error(), stats)
-				}
-				return stats, "", err
-			}
-			if cached {
-				unlock()
-				stats.Skipped++
-				if err := a.addKeeperCachedAuthStats(ctx, &stats, []string{name}); err != nil {
-					if runID > 0 {
-						_ = a.finishKeeperRun(ctx, runID, "failed", err.Error(), stats)
-					}
-					return stats, "", err
-				}
-				logFn(name + ": 缓存时间内已刷新，跳过")
-				continue
-			}
-		}
-		result := a.processKeeperAuth(ctx, cfg, item, logFn, options.ManualRefresh)
-		unlock()
-		a.mergeKeeperStats(&stats, result)
-		if runID > 0 {
-			if err := a.recordKeeperRunAccount(ctx, runID, result); err != nil {
-				logFn("写入巡检凭证历史失败：" + err.Error())
-			}
-		}
+	workers := cfg.CodexKeeper.WorkerThreads
+	if workers < 1 {
+		workers = 1
 	}
+	if workers > len(filtered) {
+		workers = len(filtered)
+	}
+	var statsMu sync.Mutex
+	safeLog := func(line string) {
+		if logFn == nil {
+			return
+		}
+		statsMu.Lock()
+		logFn(line)
+		statsMu.Unlock()
+	}
+	eg, egCtx := errgroup.WithContext(ctx)
+	eg.SetLimit(workers)
+	for _, item := range filtered {
+		item := item
+		eg.Go(func() error {
+			name := keeperString(item["name"])
+			locked := false
+			if options.TryLockAuthName != nil && name != "" {
+				if !options.TryLockAuthName(options.Mode, name) {
+					statsMu.Lock()
+					stats.Skipped++
+					statsMu.Unlock()
+					safeLog(name + ": 正在其他 Keeper 任务处理中，跳过")
+					return nil
+				}
+				locked = true
+			}
+			unlock := func() {
+				if locked && options.UnlockAuthName != nil {
+					options.UnlockAuthName(name)
+					locked = false
+				}
+			}
+			defer unlock()
+			if locked && options.UseRefreshCache {
+				cutoff := time.Now().In(appTimeLocation).Add(-keeperRefreshCacheDuration(cfg))
+				cached, err := a.keeperAuthCheckedSince(egCtx, name, cutoff)
+				if err != nil {
+					return err
+				}
+				if cached {
+					unlock()
+					statsMu.Lock()
+					stats.Skipped++
+					err := a.addKeeperCachedAuthStats(egCtx, &stats, []string{name})
+					statsMu.Unlock()
+					if err != nil {
+						return err
+					}
+					safeLog(name + ": 缓存时间内已刷新，跳过")
+					return nil
+				}
+			}
+			result := a.processKeeperAuth(egCtx, cfg, item, safeLog, options.ManualRefresh)
+			unlock()
+			statsMu.Lock()
+			a.mergeKeeperStats(&stats, result)
+			statsMu.Unlock()
+			if runID > 0 {
+				if err := a.recordKeeperRunAccount(egCtx, runID, result); err != nil {
+					safeLog("写入巡检凭证历史失败：" + err.Error())
+				}
+			}
+			return nil
+		})
+	}
+	if err := eg.Wait(); err != nil {
+		if runID > 0 {
+			_ = a.finishKeeperRun(ctx, runID, "failed", err.Error(), stats)
+		}
+		return stats, "", err
+	}
+	a.publishEvent("keeper.accounts", map[string]any{"mode": options.Mode, "total": stats.Total}, true, 0)
+	a.publishEvent("keeper.status", map[string]any{"mode": options.Mode, "healthy": stats.Healthy}, true, 0)
 	if options.Mode == "conditional" {
 		detail = fmt.Sprintf("条件刷新完成：健康 %d，坏凭证禁用 %d，恢复启用 %d，优先级降级 %d，优先级恢复 %d，网络错误 %d，缓存跳过 %d", stats.Healthy, stats.StatusDisabled, stats.StatusEnabled, stats.PriorityDegraded, stats.PriorityRestored, stats.NetworkError, stats.Skipped)
 	} else if len(targetSet) > 0 {
@@ -2087,19 +2149,23 @@ func (a *App) conditionalKeeperRefreshCandidates(ctx context.Context, cfg AppCon
 		if source.Valid {
 			sourceResolved = addUsageIdentifier(source.String, false)
 		}
-		if identifier := rawJSONStringField(rawJSON, "source"); identifier != nil {
-			sourceResolved = addUsageIdentifier(*identifier, false) || sourceResolved
+		var decoded any
+		hasDecoded := strings.TrimSpace(rawJSON) != "" && json.Unmarshal([]byte(rawJSON), &decoded) == nil
+		if hasDecoded {
+			if identifier := decodedStringField(decoded, "source"); identifier != nil {
+				sourceResolved = addUsageIdentifier(*identifier, false) || sourceResolved
+			}
 		}
-		if sourceResolved {
+		if sourceResolved || !hasDecoded {
 			continue
 		}
 		for _, field := range []string{"auth_index", "authIndex", "index", "auth_name", "authName", "account_id", "accountId"} {
-			if identifier := rawJSONStringField(rawJSON, field); identifier != nil {
+			if identifier := decodedStringField(decoded, field); identifier != nil {
 				addUsageIdentifier(*identifier, true)
 			}
 		}
 		for _, field := range []string{"email", "account_email", "accountEmail", "user_email", "userEmail"} {
-			if identifier := rawJSONStringField(rawJSON, field); identifier != nil {
+			if identifier := decodedStringField(decoded, field); identifier != nil {
 				addUsageIdentifier(*identifier, false)
 			}
 		}

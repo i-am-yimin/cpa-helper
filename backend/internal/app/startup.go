@@ -99,7 +99,26 @@ func (a *App) Readiness(ctx context.Context) (StartupCheck, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	return checkDatabaseReady(ctx, a.db, filepath.Join(a.dataDir, "db", "cpa_helper.sqlite3"))
+	dbPath := filepath.Join(a.dataDir, "db", "cpa_helper.sqlite3")
+	if a.db.Postgres {
+		dbPath = "postgresql (CPA_HELPER_DATABASE_URL)"
+	}
+	if a.readyVerified.Load() {
+		if err := a.db.PingContext(ctx); err != nil {
+			a.readyVerified.Store(false)
+			return StartupCheck{DBPath: dbPath, TargetVersion: backendMigrations.LatestVersion}, err
+		}
+		return StartupCheck{
+			DBPath:         dbPath,
+			CurrentVersion: backendMigrations.LatestVersion,
+			TargetVersion:  backendMigrations.LatestVersion,
+		}, nil
+	}
+	report, err := checkDatabaseReady(ctx, a.db, dbPath)
+	if err == nil {
+		a.readyVerified.Store(true)
+	}
+	return report, err
 }
 
 func resolveRuntimePaths() (RuntimePaths, error) {
@@ -153,9 +172,9 @@ func openRuntimeDB(paths RuntimePaths, readOnly bool) (*database.DB, error) {
 
 func sqliteDSN(dbPath string, readOnly bool) string {
 	if readOnly {
-		return "file:" + filepath.ToSlash(dbPath) + "?mode=ro&_pragma=foreign_keys(1)&_pragma=busy_timeout(5000)"
+		return "file:" + filepath.ToSlash(dbPath) + "?mode=ro&_pragma=foreign_keys(1)&_pragma=busy_timeout(5000)&_pragma=cache_size(-32768)"
 	}
-	return dbPath + "?_pragma=foreign_keys(1)&_pragma=busy_timeout(5000)"
+	return dbPath + "?_pragma=foreign_keys(1)&_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)&_pragma=cache_size(-65536)&_pragma=temp_store(MEMORY)"
 }
 
 func checkStartupPaths(ctx context.Context, paths RuntimePaths) (StartupCheck, error) {

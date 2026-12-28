@@ -511,7 +511,7 @@ func (a *App) updateUser(ctx context.Context, id int, payload userPayload) (User
 		if err != nil {
 			return UserSummaryResponse{}, err
 		}
-		_, err = a.db.ExecContext(ctx, `UPDATE users SET nickname = ?, is_admin = ?, password_hash = ?, password_salt = ?, updated_at = ? WHERE id = ?`, nickname, payload.IsAdmin, hashPassword(*payload.Password, salt), salt, dbTime(time.Now()), id)
+		_, err = a.db.ExecContext(ctx, `UPDATE users SET nickname = ?, is_admin = ?, password_hash = ?, password_salt = ?, session_version = session_version + 1, updated_at = ? WHERE id = ?`, nickname, payload.IsAdmin, hashPassword(*payload.Password, salt), salt, dbTime(time.Now()), id)
 		if err != nil {
 			return UserSummaryResponse{}, err
 		}
@@ -528,16 +528,39 @@ func (a *App) updateUser(ctx context.Context, id int, payload userPayload) (User
 		a.notifyResourceGroupsChanged(ctx)
 	}
 	a.invalidateUsageUsers()
-	users, err := a.listUsers(ctx)
+	updated, err := a.getUser(ctx, id)
 	if err != nil {
 		return UserSummaryResponse{}, err
 	}
-	for _, item := range users {
-		if item.ID == id {
-			return item, nil
+	keys, err := a.keySummaries(ctx)
+	if err != nil {
+		return UserSummaryResponse{}, err
+	}
+	userKeys := make([]UserApiKeySummary, 0)
+	for _, key := range keys {
+		if key.UserID != nil && *key.UserID == id {
+			userKeys = append(userKeys, key)
 		}
 	}
-	return UserSummaryResponse{}, notFoundError("用户不存在")
+	usage, err := a.userUsageSummaries(ctx)
+	if err != nil {
+		return UserSummaryResponse{}, err
+	}
+	links, err := a.pendingOIDCLinks(ctx)
+	if err != nil {
+		return UserSummaryResponse{}, err
+	}
+	groups, err := a.listUserResourceGroups(ctx)
+	if err != nil {
+		return UserSummaryResponse{}, err
+	}
+	quota, err := a.userQuotaStatus(ctx, updated.ID)
+	if err != nil {
+		return UserSummaryResponse{}, err
+	}
+	summary := userSummaryResponse(updated, userKeys, usage[updated.Username], quota, groups[updated.ID])
+	summary.OIDCLink = links[updated.ID]
+	return summary, nil
 }
 
 func (a *App) disableUser(ctx context.Context, id int) error {

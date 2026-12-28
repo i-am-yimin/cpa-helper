@@ -12,10 +12,12 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"cpa-helper/backend/internal/platform/database"
 	"cpa-helper/backend/internal/security"
+	"golang.org/x/sync/errgroup"
 )
 
 const defaultModelsDevPricingURL = "https://models.dev/api.json"
@@ -434,32 +436,42 @@ func (a *App) modelPriceCatalog(ctx context.Context) (ModelPriceCatalogResponse,
 	}
 	priceLookup := pricesByKey(prices)
 	modelsByID := map[string]AvailableModelItem{}
+	var mu sync.Mutex
+	var eg errgroup.Group
+	eg.SetLimit(8)
 	for _, binding := range queryable {
-		source := catalogAvailableModelSource(binding)
-		models, err := fetchAvailableModelItems(ctx, cfg, *binding.APIKey)
-		if err != nil {
-			response.Errors = append(response.Errors, AvailableModelKeyError{
-				APIKeyHash:    source.APIKeyHash,
-				APIKeyPreview: source.APIKeyPreview,
-				Description:   source.Description,
-				Message:       err.Error(),
-			})
-			continue
-		}
-		for _, raw := range models {
-			model := parseAvailableModel(raw, source)
-			if model == nil {
-				continue
+		binding := binding
+		eg.Go(func() error {
+			source := catalogAvailableModelSource(binding)
+			models, err := fetchAvailableModelItems(ctx, cfg, *binding.APIKey)
+			mu.Lock()
+			defer mu.Unlock()
+			if err != nil {
+				response.Errors = append(response.Errors, AvailableModelKeyError{
+					APIKeyHash:    source.APIKeyHash,
+					APIKeyPreview: source.APIKeyPreview,
+					Description:   source.Description,
+					Message:       err.Error(),
+				})
+				return nil
 			}
-			existing, ok := modelsByID[model.ID]
-			if !ok {
-				modelsByID[model.ID] = *model
-				continue
+			for _, raw := range models {
+				model := parseAvailableModel(raw, source)
+				if model == nil {
+					continue
+				}
+				existing, ok := modelsByID[model.ID]
+				if !ok {
+					modelsByID[model.ID] = *model
+					continue
+				}
+				mergeAvailableModel(&existing, *model)
+				modelsByID[model.ID] = existing
 			}
-			mergeAvailableModel(&existing, *model)
-			modelsByID[model.ID] = existing
-		}
+			return nil
+		})
 	}
+	_ = eg.Wait()
 	for _, model := range modelsByID {
 		suggestedProvider := suggestedPriceProvider(model)
 		price := findCatalogPrice(priceLookup, model.ID)
