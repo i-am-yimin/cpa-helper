@@ -3,6 +3,7 @@ import { computed, defineComponent, h, type VNodeChild } from 'vue'
 import MarkdownIt from 'markdown-it'
 import { Separator } from '@/components/ui/separator'
 import { useI18n } from '@/shared/i18n'
+import { isAllowedHtmlTag, isBlockedSubtreeTag, sanitizeElementAttrs } from '@/shared/utils/sanitize'
 import TutorialCopy from './TutorialCopy.vue'
 import { emptyTutorialContext, variablePattern, type TutorialContext } from '../tutorialVariables'
 
@@ -10,8 +11,6 @@ const props = withDefaults(defineProps<{ content: string; context?: TutorialCont
   context: () => emptyTutorialContext, preview: false,
 })
 const { t } = useI18n()
-// Tutorials are administrator-authored, trusted content. Let markdown-it render
-// its full Markdown syntax and embedded HTML, then add interactive copy variables.
 const markdown = new MarkdownIt({ html: true, linkify: true })
 const documentFragment = computed(() => {
   const template = document.createElement('template')
@@ -41,9 +40,13 @@ function renderNodes(items: globalThis.NodeListOf<globalThis.ChildNode>): VNodeC
     if (node.nodeType === Node.TEXT_NODE) return variableText(node.textContent ?? '')
     if (node.nodeType !== Node.ELEMENT_NODE) return []
     const element = node as Element
-    const tag = element.localName
-    const attrs = Object.fromEntries(Array.from(element.attributes, (attr) => [attr.name, attr.value]))
-    if (tag === 'pre' && element.firstElementChild?.localName === 'code') {
+    const tag = element.localName.toLowerCase()
+    if (isBlockedSubtreeTag(tag)) return []
+    if (!isAllowedHtmlTag(tag)) {
+      return element.childNodes.length ? renderNodes(element.childNodes) : []
+    }
+    const attrs = sanitizeElementAttrs(tag, element)
+    if (tag === 'pre' && element.firstElementChild?.localName.toLowerCase() === 'code') {
       const code = element.firstElementChild
       const language = Array.from(code.classList).find((name) => name.startsWith('language-'))?.slice(9) ?? ''
       return [h('div', { class: 'tutorial-code' }, [
@@ -52,12 +55,6 @@ function renderNodes(items: globalThis.NodeListOf<globalThis.ChildNode>): VNodeC
       ])]
     }
     if (tag === 'hr') return [h(Separator, attrs)]
-    if (tag === 'a') {
-      attrs.target ??= '_blank'
-      attrs.rel ??= 'noopener noreferrer'
-    }
-    // Preserve raw-text HTML elements without inserting Vue controls into them.
-    if (['script', 'style', 'textarea', 'title'].includes(tag)) return [h(tag, attrs, element.textContent)]
     return [h(tag, attrs, element.childNodes.length ? renderNodes(element.childNodes) : undefined)]
   })
 }

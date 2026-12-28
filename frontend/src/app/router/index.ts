@@ -3,6 +3,7 @@ import { createRouter, createWebHistory } from 'vue-router'
 import { getMe, getSetupState } from '@/features/auth/api/authApi'
 import { getCurrentUser, setCurrentUser } from '@/features/auth/state/currentUser'
 import { isUnauthorizedApiError } from '@/shared/api/apiClient'
+import { buildSsoLoginPath } from '@/shared/utils/url'
 import type { AuthUser } from '@/shared/types/api'
 
 let skipNextBackgroundAuthRefresh = false
@@ -17,13 +18,7 @@ function stringMeta(to: { meta: Record<string, unknown> }, key: string): string 
 }
 
 function ssoLoginPath(method: 'cas' | 'oidc', redirect: unknown): string {
-  const returnTo = typeof redirect === 'string'
-    && redirect.startsWith('/')
-    && !redirect.startsWith('//')
-    && !redirect.includes('\\')
-    ? redirect
-    : '/'
-  return `/${method}/login?returnTo=${encodeURIComponent(returnTo)}`
+  return buildSsoLoginPath(method, redirect)
 }
 
 export const router = createRouter({
@@ -257,8 +252,10 @@ router.beforeEach(async (to) => {
       setCurrentUser(null)
       return { name: 'login', query: { redirect: to.fullPath } }
     }
-    // A transient /auth/me failure must not invalidate a still-valid session.
-    // The destination can render while afterEach/AppShell retries the identity request.
+    // Fail closed for admin-gated routes when identity has never been confirmed.
+    if (to.meta.requiresAdmin && !getCurrentUser()) {
+      return { name: 'login', query: { redirect: to.fullPath } }
+    }
     return true
   }
 })

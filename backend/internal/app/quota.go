@@ -12,6 +12,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"cpa-helper/backend/internal/core"
 )
 
 const quotaPauseReasonExhausted = "quota_exhausted"
@@ -196,12 +198,12 @@ func (a *App) applyQuotaCharge(ctx context.Context, record UsageRecord) error {
 		kind      string
 		id        int
 		expires   time.Time
-		remaining float64
-		deducted  float64
+		remaining core.NanoUSD
+		deducted  core.NanoUSD
 	}
 	limitExpiry := quotaLimitExpiry(user, now)
 	buckets := []bucket{
-		{kind: "limit", expires: limitExpiry, remaining: quotaLimitsRemaining(user)},
+		{kind: "limit", expires: limitExpiry, remaining: core.NanoFromUSD(quotaLimitsRemaining(user))},
 	}
 	for _, card := range cards {
 		if card.Status != "active" || card.Kind != "credit" {
@@ -211,34 +213,38 @@ func (a *App) applyQuotaCharge(ctx context.Context, record UsageRecord) error {
 		if card.ExpiresAt != nil {
 			expiry = *card.ExpiresAt
 		}
-		buckets = append(buckets, bucket{kind: "card", id: card.ID, expires: expiry, remaining: card.RemainingUSD})
+		buckets = append(buckets, bucket{kind: "card", id: card.ID, expires: expiry, remaining: core.NanoFromUSD(card.RemainingUSD)})
 	}
 	// Enabled periods constrain one shared bucket, expiring at the first enabled
 	// period's boundary. A weekly-only limit does not expire at daily midnight.
 	// Equal deadlines prefer the base limit, then card ID.
 	sort.SliceStable(buckets, func(i, j int) bool { return buckets[i].expires.Before(buckets[j].expires) })
-	amount, unpriced := recordCost(record, nil)
-	amount = mathRound(amount, 8)
-	remaining := amount
-	limitDeducted, cardsDeducted := 0.0, 0.0
+	amountFloat, unpriced := recordCost(record, nil)
+	amountNano := core.NanoFromUSD(amountFloat)
+	remainingNano := amountNano
+	var limitDeductedNano, cardsDeductedNano core.NanoUSD
 	if !unpriced {
 		for i := range buckets {
 			b := &buckets[i]
-			b.deducted = minQuotaAmount(remaining, b.remaining)
+			b.deducted = core.MinNano(remainingNano, b.remaining).ClampNonNegative()
 			if b.deducted <= 0 {
 				continue
 			}
-			remaining = mathRound(remaining-b.deducted, 8)
+			remainingNano = (remainingNano - b.deducted).ClampNonNegative()
 			switch b.kind {
 			case "limit":
-				limitDeducted += b.deducted
+				limitDeductedNano += b.deducted
 			case "card":
-				cardsDeducted = mathRound(cardsDeducted+b.deducted, 8)
+				cardsDeductedNano += b.deducted
 			}
 		}
 	} else {
 		user.QuotaUnpricedRecords++
 	}
+	amount := amountNano.USD()
+	limitDeducted := limitDeductedNano.USD()
+	cardsDeducted := cardsDeductedNano.USD()
+	remaining := remainingNano.USD()
 	result, err := tx.InsertContext(ctx, `
 		INSERT INTO user_quota_charges (
 			usage_record_id, usage_dedupe_key, usage_timestamp, user_id, usage_username, amount_usd,
@@ -258,18 +264,21 @@ func (a *App) applyQuotaCharge(ctx context.Context, record UsageRecord) error {
 		if b.kind != "card" || b.deducted <= 0 {
 			continue
 		}
-		if _, err = tx.ExecContext(ctx, `UPDATE quota_cards SET used_usd = ROUND(used_usd + ?, 8), updated_at = ? WHERE id = ?`, b.deducted, dbTime(now), b.id); err != nil {
+		cardDeducted := b.deducted.USD()
+		if _, err = tx.ExecContext(ctx, `UPDATE quota_cards SET used_usd = ROUND(used_usd + ?, 8), updated_at = ? WHERE id = ?`, cardDeducted, dbTime(now), b.id); err != nil {
 			return err
 		}
-		if _, err = tx.ExecContext(ctx, `INSERT INTO quota_card_deductions(card_id, charge_id, amount_usd, created_at) VALUES (?, ?, ?, ?)`, b.id, chargeID, b.deducted, dbTime(now)); err != nil {
+		if _, err = tx.ExecContext(ctx, `INSERT INTO quota_card_deductions(card_id, charge_id, amount_usd, created_at) VALUES (?, ?, ?, ?)`, b.id, chargeID, cardDeducted, dbTime(now)); err != nil {
 			return err
 		}
 	}
+	newDailyUsed := (core.NanoFromUSD(user.QuotaDayUsedUSD) + limitDeductedNano).USD()
+	newWeeklyUsed := (core.NanoFromUSD(user.QuotaWeekUsedUSD) + limitDeductedNano).USD()
 	_, err = tx.ExecContext(ctx, `
 		UPDATE users SET quota_day = ?, quota_day_used_usd = ?, quota_week = ?, quota_week_used_usd = ?,
 		    quota_unpriced_records = ?, updated_at = ? WHERE id = ?
-	`, user.QuotaDay, mathRound(user.QuotaDayUsedUSD+limitDeducted, 8),
-		user.QuotaWeek, mathRound(user.QuotaWeekUsedUSD+limitDeducted, 8), user.QuotaUnpricedRecords, dbTime(now), user.ID)
+	`, user.QuotaDay, newDailyUsed,
+		user.QuotaWeek, newWeeklyUsed, user.QuotaUnpricedRecords, dbTime(now), user.ID)
 	if err != nil {
 		return err
 	}

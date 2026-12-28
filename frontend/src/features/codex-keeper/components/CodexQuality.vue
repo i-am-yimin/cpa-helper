@@ -15,6 +15,7 @@ import { Input } from '@/components/ui/input'
 import { Switch } from '@/components/ui/switch'
 import { apiClient, ApiRequestError } from '@/shared/api/apiClient'
 import { useI18n } from '@/shared/i18n'
+import { useConfirmDialog } from '@/shared/ui/confirm-dialog'
 import { formatDateTime as stamp } from '@/shared/utils/format'
 import { getCodexKeeperAuthFileModels } from '../api/codexKeeperApi'
 import {
@@ -30,6 +31,7 @@ import {
 const props = defineProps<{ name: string; dryRun: boolean }>()
 const emit = defineEmits<{ close: []; changed: []; refresh: [] }>()
 const { t } = useI18n()
+const confirm = useConfirmDialog()
 const base = accountPath(props.name)
 const saved = ref<Health>()
 const policy = ref<Policy>()
@@ -227,26 +229,7 @@ async function records(more = false) {
     busy.value = false
   }
 }
-async function save() {
-  const p = policy.value
-  if (!p || !saved.value) return
-  const removes = Object.entries(saved.value.state.incidents).some(
-    ([key, i]) =>
-      ['checking', 'degraded', 'observing', 'pending'].includes(i.phase) &&
-      (!p.enabled ||
-        !p.models.includes(key.slice(0, key.lastIndexOf('/'))) ||
-        !(key.endsWith('/ability') ? p.ability : p.fingerprint)),
-  )
-  if (
-    removes &&
-    !window.confirm(
-      t(
-        '移除检测项将撤销其降权限制，是否继续？',
-        'Removing a check will release its routing restriction. Continue?',
-      ),
-    )
-  )
-    return
+async function persistPolicy(p: Policy) {
   busy.value = true
   error.value = ''
   try {
@@ -262,6 +245,31 @@ async function save() {
   } finally {
     busy.value = false
   }
+}
+
+async function save() {
+  const p = policy.value
+  if (!p || !saved.value) return
+  const removes = Object.entries(saved.value.state.incidents).some(
+    ([key, i]) =>
+      ['checking', 'degraded', 'observing', 'pending'].includes(i.phase) &&
+      (!p.enabled ||
+        !p.models.includes(key.slice(0, key.lastIndexOf('/'))) ||
+        !(key.endsWith('/ability') ? p.ability : p.fingerprint)),
+  )
+  if (removes) {
+    confirm.warning({
+      title: t('确认移除检测项', 'Confirm check removal'),
+      content: t(
+        '移除检测项将撤销其降权限制，是否继续？',
+        'Removing a check will release its routing restriction. Continue?',
+      ),
+      positiveText: t('继续保存', 'Continue'),
+      onPositiveClick: () => persistPolicy(p),
+    })
+    return
+  }
+  await persistPolicy(p)
 }
 function useLatest(keepDraft: boolean) {
   if (!latest.value || !policy.value) return

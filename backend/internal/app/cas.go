@@ -128,7 +128,7 @@ func (a *App) handleCASCallback(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	if err := security.SetAuthSessionCookie(w, user.ID, cfg.SessionSecret, "cas", "", strings.HasPrefix(cfg.CAS.PublicURL, "https://")); err != nil {
+	if err := security.SetVersionedAuthSessionCookie(w, user.ID, cfg.SessionSecret, "cas", "", a.userSessionVersion(r.Context(), user.ID), strings.HasPrefix(cfg.CAS.PublicURL, "https://") || security.RequestIsSecure(r)); err != nil {
 		return err
 	}
 	http.Redirect(w, r, returnTo, http.StatusFound)
@@ -136,11 +136,19 @@ func (a *App) handleCASCallback(w http.ResponseWriter, r *http.Request) error {
 }
 
 func (a *App) handleCASLogout(w http.ResponseWriter, r *http.Request) error {
-	clearSessionCookie(w)
+	if site := strings.ToLower(strings.TrimSpace(r.Header.Get("Sec-Fetch-Site"))); site == "cross-site" {
+		return forbiddenError("禁止跨站退出登录请求")
+	}
 	cfg, err := a.loadConfig(r.Context())
 	if err != nil {
 		return err
 	}
+	if cookie, err := r.Cookie(security.SessionCookieName()); err == nil {
+		if identity, ok := readSessionToken(cookie.Value, cfg.SessionSecret); ok && identity.UserID != nil {
+			_ = a.bumpUserSessionVersion(r.Context(), *identity.UserID)
+		}
+	}
+	clearSessionCookieForRequest(w, r)
 	if !cfg.CAS.Enabled {
 		http.Redirect(w, r, "/login", http.StatusFound)
 		return nil

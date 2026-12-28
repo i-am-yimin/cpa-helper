@@ -85,7 +85,7 @@ onMounted(loadCPAMC)
   overflow: hidden;
   border: 1px solid var(--cpa-border);
   border-radius: var(--cpa-radius);
-  background: #fff;
+  background: var(--card);
   box-shadow: var(--cpa-shadow-card), var(--cpa-shadow-hairline);
 }
 
@@ -94,7 +94,8 @@ onMounted(loadCPAMC)
   width: 100%;
   height: 100%;
   border: 0;
-  background: #fff;
+  background: var(--card);
+  color-scheme: light dark;
 }
 
 .cpamc-loading {

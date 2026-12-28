@@ -10,6 +10,8 @@ import (
 	"net/url"
 	"strings"
 	"time"
+
+	"cpa-helper/backend/internal/security"
 )
 
 type loginRequest struct {
@@ -89,6 +91,11 @@ func (a *App) handleLogin(w http.ResponseWriter, r *http.Request) error {
 	if username == "" || strings.TrimSpace(payload.Password) == "" {
 		return validationError("账号和密码不能为空")
 	}
+	limiter := a.getLoginLimiter()
+	ip := clientIPFromRequest(r)
+	if !limiter.Allow("ip:"+ip) || !limiter.Allow("user:"+strings.ToLower(username)) {
+		return appError("rate_limited", http.StatusTooManyRequests, "登录尝试过于频繁，请稍后再试")
+	}
 	count, err := a.userCount(r.Context())
 	if err != nil {
 		return err
@@ -99,6 +106,8 @@ func (a *App) handleLogin(w http.ResponseWriter, r *http.Request) error {
 	user, hash, salt, disabled, err := a.userCredentialsByUsername(r.Context(), username)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
+			// Equalize PBKDF2 work to eliminate username enumeration timing oracle.
+			_ = verifyPassword(payload.Password, security.DummyPasswordSalt, security.DummyPasswordHash)
 			return authenticationError("用户名或密码不正确")
 		}
 		return err
@@ -111,7 +120,7 @@ func (a *App) handleLogin(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	applyAuthUserConfig(&user, cfg, hash != nil && salt != nil)
-	if err := setSessionCookie(w, user.ID, cfg.SessionSecret); err != nil {
+	if err := setSessionCookieForRequest(w, r, user.ID, cfg.SessionSecret, a.userSessionVersion(r.Context(), user.ID)); err != nil {
 		return err
 	}
 	writeJSON(w, http.StatusOK, user)
@@ -188,7 +197,7 @@ func (a *App) handleSetupFirstAdmin(w http.ResponseWriter, r *http.Request) erro
 	if err != nil {
 		return err
 	}
-	if err := setSessionCookie(w, int(id), cfg.SessionSecret); err != nil {
+	if err := setSessionCookieForRequest(w, r, int(id), cfg.SessionSecret, 1); err != nil {
 		return err
 	}
 	writeJSON(w, http.StatusOK, AuthUser{
@@ -244,11 +253,12 @@ func (a *App) handleChangeCredentials(w http.ResponseWriter, r *http.Request) er
 	if err != nil {
 		return err
 	}
-	_, err = a.db.ExecContext(r.Context(), `UPDATE users SET password_hash = ?, password_salt = ?, updated_at = ? WHERE id = ?`, hashPassword(payload.Password, salt), salt, dbTime(time.Now()), current.ID)
+	_, err = a.db.ExecContext(r.Context(), `UPDATE users SET password_hash = ?, password_salt = ?, must_change_password = 0, session_version = session_version + 1, updated_at = ? WHERE id = ?`, hashPassword(payload.Password, salt), salt, dbTime(time.Now()), current.ID)
 	if err != nil {
 		return err
 	}
-	if err := setSessionCookie(w, current.ID, cfg.SessionSecret); err != nil {
+	current.MustChangePassword = false
+	if err := setSessionCookieForRequest(w, r, current.ID, cfg.SessionSecret, a.userSessionVersion(r.Context(), current.ID)); err != nil {
 		return err
 	}
 	writeJSON(w, http.StatusOK, current)
@@ -322,6 +332,7 @@ type settingsUpdateRequest struct {
 	BrandSubtitleZH            *string                      `json:"brand_subtitle_zh"`
 	BrandSubtitleEN            *string                      `json:"brand_subtitle_en"`
 	ManagementKey              *string                      `json:"management_key"`
+	ClearManagementKey         *bool                        `json:"clear_management_key"`
 	CollectorEnabled           *bool                        `json:"collector_enabled"`
 	QueueName                  *string                      `json:"queue_name"`
 	BatchSize                  *int                         `json:"batch_size"`
@@ -511,8 +522,12 @@ func (a *App) handleSettings(w http.ResponseWriter, r *http.Request) error {
 			}
 			cfg.BrandSubtitleEN = value
 		}
-		if payload.ManagementKey != nil {
-			cfg.Collector.ManagementKey = strings.TrimSpace(*payload.ManagementKey)
+		if payload.ClearManagementKey != nil && *payload.ClearManagementKey {
+			cfg.Collector.ManagementKey = ""
+		} else if payload.ManagementKey != nil {
+			if trimmed := strings.TrimSpace(*payload.ManagementKey); trimmed != "" {
+				cfg.Collector.ManagementKey = trimmed
+			}
 		}
 		if payload.CollectorEnabled != nil {
 			cfg.Collector.Enabled = *payload.CollectorEnabled
@@ -660,7 +675,7 @@ func settingsResponse(cfg AppConfig) map[string]any {
 		"brand_name_en":                 cfg.BrandNameEN,
 		"brand_subtitle_zh":             cfg.BrandSubtitleZH,
 		"brand_subtitle_en":             cfg.BrandSubtitleEN,
-		"management_key":                collector.ManagementKey,
+		"management_key":                "",
 		"management_key_set":            strings.TrimSpace(collector.ManagementKey) != "",
 		"collector_enabled":             collector.Enabled,
 		"queue_name":                    collector.QueueName,

@@ -21,10 +21,23 @@ const (
 )
 
 type Identity struct {
-	UserID     *int
-	Username   *string
-	AuthMethod string
-	SessionID  string
+	UserID         *int
+	Username       *string
+	AuthMethod     string
+	SessionID      string
+	SessionVersion int
+}
+
+// RequestIsSecure reports whether the incoming request arrived over HTTPS directly or via a trusted TLS proxy.
+func RequestIsSecure(r *http.Request) bool {
+	if r == nil {
+		return false
+	}
+	if r.TLS != nil {
+		return true
+	}
+	proto := strings.TrimSpace(strings.Split(r.Header.Get("X-Forwarded-Proto"), ",")[0])
+	return strings.EqualFold(proto, "https")
 }
 
 func CreateSalt() (string, error) {
@@ -78,11 +91,18 @@ func MaskSecret(value *string) string {
 }
 
 func SetSessionCookie(w http.ResponseWriter, userID int, secret string) error {
-	return SetAuthSessionCookie(w, userID, secret, "local", "", false)
+	return SetVersionedAuthSessionCookie(w, userID, secret, "local", "", 1, false)
 }
 
 func SetAuthSessionCookie(w http.ResponseWriter, userID int, secret, method, sessionID string, secure bool) error {
-	token, err := createAuthSessionToken(userID, secret, method, sessionID)
+	return SetVersionedAuthSessionCookie(w, userID, secret, method, sessionID, 1, secure)
+}
+
+func SetVersionedAuthSessionCookie(w http.ResponseWriter, userID int, secret, method, sessionID string, sessionVersion int, secure bool) error {
+	if sessionVersion < 1 {
+		sessionVersion = 1
+	}
+	token, err := createAuthSessionToken(userID, secret, method, sessionID, sessionVersion)
 	if err != nil {
 		return err
 	}
@@ -99,6 +119,10 @@ func SetAuthSessionCookie(w http.ResponseWriter, userID int, secret, method, ses
 }
 
 func ClearSessionCookie(w http.ResponseWriter) {
+	ClearSessionCookieSecure(w, false)
+}
+
+func ClearSessionCookieSecure(w http.ResponseWriter, secure bool) {
 	http.SetCookie(w, &http.Cookie{
 		Name:     sessionCookieName,
 		Value:    "",
@@ -106,6 +130,7 @@ func ClearSessionCookie(w http.ResponseWriter) {
 		MaxAge:   -1,
 		HttpOnly: true,
 		SameSite: http.SameSiteLaxMode,
+		Secure:   secure,
 	})
 }
 
@@ -148,7 +173,11 @@ func ReadSessionToken(token, secret string) (*Identity, bool) {
 		}
 		method, _ := payload["auth_method"].(string)
 		sessionID, _ := payload["sid"].(string)
-		return &Identity{UserID: &id, AuthMethod: method, SessionID: sessionID}, true
+		sv := 0
+		if svFloat, ok := payload["sv"].(float64); ok && svFloat >= 1 {
+			sv = int(svFloat)
+		}
+		return &Identity{UserID: &id, AuthMethod: method, SessionID: sessionID, SessionVersion: sv}, true
 	}
 	if sub != "" {
 		return &Identity{Username: &sub}, true
@@ -169,16 +198,17 @@ func randomHex(size int) (string, error) {
 }
 
 func createSessionToken(userID int, secret string) (string, error) {
-	return createAuthSessionToken(userID, secret, "local", "")
+	return createAuthSessionToken(userID, secret, "local", "", 1)
 }
 
-func createAuthSessionToken(userID int, secret, method, sessionID string) (string, error) {
+func createAuthSessionToken(userID int, secret, method, sessionID string, sessionVersion int) (string, error) {
 	payload := map[string]any{
 		"sub":         strconv.Itoa(userID),
 		"typ":         "user_id",
 		"exp":         time.Now().Add(sessionMaxAgeSeconds * time.Second).Unix(),
 		"auth_method": method,
 		"sid":         sessionID,
+		"sv":          sessionVersion,
 	}
 	payloadBytes, err := json.Marshal(payload)
 	if err != nil {

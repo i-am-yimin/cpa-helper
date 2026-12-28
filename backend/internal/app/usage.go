@@ -282,7 +282,18 @@ func (a *App) scopedFilters(ctx context.Context, filters UsageFilters, scope usa
 	if filters.UserID != nil && filters.UsageUsername == nil {
 		user, err := a.getUser(ctx, *filters.UserID)
 		if err != nil {
-			return filters, nil
+			if errors.Is(err, sql.ErrNoRows) {
+				nonexistent := "\x00__nonexistent_user__"
+				filters.UsageUsername = &nonexistent
+				return filters, nil
+			}
+			var appErr *AppError
+			if errors.As(err, &appErr) && appErr.Status == http.StatusNotFound {
+				nonexistent := "\x00__nonexistent_user__"
+				filters.UsageUsername = &nonexistent
+				return filters, nil
+			}
+			return UsageFilters{}, err
 		}
 		filters.UsageUsername = &user.Username
 	}
@@ -509,20 +520,20 @@ func (a *App) loadUsageOptionsResponse(ctx context.Context, scope usageAccessSco
 			return nil, err
 		}
 		var values []string
-		for rows.Next() {
-			var value sql.NullString
-			if err := rows.Scan(&value); err != nil {
-				return nil, err
+		err = func() error {
+			defer rows.Close()
+			for rows.Next() {
+				var value sql.NullString
+				if err := rows.Scan(&value); err != nil {
+					return err
+				}
+				if value.Valid && strings.TrimSpace(value.String) != "" {
+					valueSet[value.String] = true
+				}
 			}
-			if value.Valid && strings.TrimSpace(value.String) != "" {
-				valueSet[value.String] = true
-			}
-		}
-		if err := rows.Err(); err != nil {
-			_ = rows.Close()
-			return nil, err
-		}
-		if err := rows.Close(); err != nil {
+			return rows.Err()
+		}()
+		if err != nil {
 			return nil, err
 		}
 		rollupFilters := scoped

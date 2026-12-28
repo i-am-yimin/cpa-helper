@@ -140,7 +140,7 @@ func (a *App) handleLogout(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	clearSessionCookie(w)
+	clearSessionCookieForRequest(w, r)
 	w.Header().Set("Cache-Control", "no-store")
 	response := map[string]any{"ok": true, "logout_url": "/login?skipsso=true"}
 	if defaultSSOLogin(cfg) == "oidc" {
@@ -151,6 +151,9 @@ func (a *App) handleLogout(w http.ResponseWriter, r *http.Request) error {
 	if err == nil {
 		identity, ok := readSessionToken(cookie.Value, cfg.SessionSecret)
 		if ok {
+			if identity.UserID != nil {
+				_ = a.bumpUserSessionVersion(r.Context(), *identity.UserID)
+			}
 			switch identity.AuthMethod {
 			case "oidc":
 				setOIDCReauthenticationCookie(w, cfg.OIDC.PublicURL, true)

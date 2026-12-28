@@ -122,6 +122,7 @@ func (r *CollectorRunner) loop() {
 		for _, message := range messages {
 			_, created, err := r.app.saveUsageMessage(ctx, []byte(message))
 			if err != nil {
+				_ = r.enqueueUsageDLQ(ctx, message, err)
 				r.setCollectorError(err, durationSeconds(collector.RetryIntervalSeconds))
 				continue
 			}
@@ -130,6 +131,7 @@ func (r *CollectorRunner) loop() {
 				r.app.enqueueKeeperCooldownUsage(cfg, message)
 			}
 		}
+		inserted += r.replayUsageDLQ(ctx, cfg)
 		successAt := time.Now()
 		emptyError := ""
 		_ = r.updateState(ctx, collectorPatch{
@@ -142,6 +144,77 @@ func (r *CollectorRunner) loop() {
 			return
 		}
 	}
+}
+
+func (r *CollectorRunner) enqueueUsageDLQ(ctx context.Context, payload string, cause error) error {
+	now := time.Now()
+	nextRetry := now.Add(30 * time.Second)
+	errMsg := ""
+	if cause != nil {
+		errMsg = cause.Error()
+		if len(errMsg) > 1000 {
+			errMsg = errMsg[:1000]
+		}
+	}
+	_, err := r.app.db.ExecContext(ctx, `
+		INSERT INTO usage_ingest_dlq (payload, error_message, attempts, next_retry_at, created_at, updated_at)
+		VALUES (?, ?, 1, ?, ?, ?)
+	`, payload, errMsg, dbTime(nextRetry), dbTime(now), dbTime(now))
+	return err
+}
+
+func (r *CollectorRunner) replayUsageDLQ(ctx context.Context, cfg AppConfig) int {
+	const maxAttempts = 10
+	now := time.Now()
+	rows, err := r.app.db.QueryContext(ctx, `
+		SELECT id, payload, attempts
+		FROM usage_ingest_dlq
+		WHERE next_retry_at <= ? AND attempts < ?
+		ORDER BY next_retry_at ASC, id ASC
+		LIMIT 50
+	`, dbTime(now), maxAttempts)
+	if err != nil {
+		return 0
+	}
+	type dlqItem struct {
+		id       int64
+		payload  string
+		attempts int
+	}
+	var items []dlqItem
+	func() {
+		defer rows.Close()
+		for rows.Next() {
+			var it dlqItem
+			if err := rows.Scan(&it.id, &it.payload, &it.attempts); err == nil {
+				items = append(items, it)
+			}
+		}
+	}()
+	inserted := 0
+	for _, it := range items {
+		_, created, err := r.app.saveUsageMessage(ctx, []byte(it.payload))
+		if err != nil {
+			attempts := it.attempts + 1
+			backoff := time.Duration(1<<min(attempts, 8)) * 15 * time.Second
+			errMsg := err.Error()
+			if len(errMsg) > 1000 {
+				errMsg = errMsg[:1000]
+			}
+			_, _ = r.app.db.ExecContext(ctx, `
+				UPDATE usage_ingest_dlq
+				SET attempts = ?, error_message = ?, next_retry_at = ?, updated_at = ?
+				WHERE id = ?
+			`, attempts, errMsg, dbTime(now.Add(backoff)), dbTime(now), it.id)
+			continue
+		}
+		_, _ = r.app.db.ExecContext(ctx, `DELETE FROM usage_ingest_dlq WHERE id = ?`, it.id)
+		if created {
+			inserted++
+			r.app.enqueueKeeperCooldownUsage(cfg, it.payload)
+		}
+	}
+	return inserted
 }
 
 func (r *CollectorRunner) setCollectorError(err error, delay time.Duration) {

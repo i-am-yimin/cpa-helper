@@ -76,10 +76,16 @@ func (a *App) startExchangeRateSync(parent context.Context, fetch exchangeRateFe
 				log.Printf("exchange rate refresh failed: %v", err)
 				next = time.Now().Add(exchangeRateRetry)
 			}
+			wait := time.Until(next)
+			if wait < time.Second {
+				wait = time.Second
+			}
+			timer := time.NewTimer(wait)
 			select {
 			case <-ctx.Done():
+				timer.Stop()
 				return
-			case <-time.After(time.Until(next)):
+			case <-timer.C:
 			}
 		}
 	}()

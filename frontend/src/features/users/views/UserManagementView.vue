@@ -242,7 +242,6 @@ function resetEditor() {
 
 async function openCreateUser() {
   resetEditor()
-  userPassword.value = 'password'
   try {
     const settings = await getSettings()
     quotaDailyEnabled.value = !settings.new_user_quota_unlimited
@@ -334,23 +333,34 @@ async function saveUser() {
   }
   isSavingUser.value = true
   try {
-    const payload = {
-      username,
-      password: password || undefined,
-      is_admin: isEditingFirstUser.value ? true : isUserAdmin.value,
-      nickname,
-    }
-    const saved =
-      editingUserId.value !== null
-        ? await updateUser(editingUserId.value, payload)
-        : await createUser(payload)
-    await updateUserQuota(saved.id, {
-      weekly_quota_usd: quotaWeeklyEnabled.value ? quotaWeeklyUsd.value : null,
-      daily_quota_usd: quotaDailyEnabled.value ? quotaDailyUsd.value : null,
-    })
-    if (isEditing && !isEditingFirstUser.value && userEnabled.value !== originalUserEnabled.value) {
-      if (userEnabled.value) await enableUser(saved.id)
-      else await disableUser(saved.id)
+    const weeklyQuota = quotaWeeklyEnabled.value ? quotaWeeklyUsd.value : null
+    const dailyQuota = quotaDailyEnabled.value ? quotaDailyUsd.value : null
+    if (editingUserId.value !== null) {
+      const saved = await updateUser(editingUserId.value, {
+        username,
+        password: password || undefined,
+        is_admin: isEditingFirstUser.value ? true : isUserAdmin.value,
+        nickname,
+      })
+      await updateUserQuota(saved.id, {
+        weekly_quota_usd: weeklyQuota,
+        daily_quota_usd: dailyQuota,
+      })
+      if (!isEditingFirstUser.value && userEnabled.value !== originalUserEnabled.value) {
+        if (userEnabled.value) await enableUser(saved.id)
+        else await disableUser(saved.id)
+      }
+    } else {
+      await createUser({
+        username,
+        password,
+        is_admin: isUserAdmin.value,
+        nickname,
+        quota_specified: true,
+        daily_quota_usd: dailyQuota,
+        weekly_quota_usd: weeklyQuota,
+        disabled: !userEnabled.value,
+      })
     }
     message.success(isEditing ? t('用户已保存', 'User saved') : t('用户已创建', 'User created'))
     editorVisible.value = false
@@ -765,7 +775,7 @@ onMounted(refresh)
     </Dialog>
     <Dialog v-model:open="cardsVisible">
       <DialogContent class="max-h-[calc(100svh-2rem)] overflow-y-auto sm:max-w-6xl">
-        <DialogHeader><DialogTitle>{{ t('配额卡管理', 'Quota cards') }}</DialogTitle><DialogDescription>{{ cardsUserId ? userLabel(users.find(user => user.id === cardsUserId)!) : t('支持单人和批量发放、编辑及吊销额度卡。', 'Issue, edit and revoke cards for individual users or in bulk.') }}</DialogDescription></DialogHeader>
+        <DialogHeader><DialogTitle>{{ t('配额卡管理', 'Quota cards') }}</DialogTitle><DialogDescription>{{ (() => { const target = cardsUserId ? users.find(user => user.id === cardsUserId) : undefined; return target ? userLabel(target) : t('支持单人和批量发放、编辑及吊销额度卡。', 'Issue, edit and revoke cards for individual users or in bulk.') })() }}</DialogDescription></DialogHeader>
         <QuotaCardsPanel v-if="cardsVisible" admin :user-id="cardsUserId" :target-user-ids="selectedUsers" :users="users" @changed="refresh" />
       </DialogContent>
     </Dialog>

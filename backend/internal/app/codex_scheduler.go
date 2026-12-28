@@ -388,7 +388,7 @@ func (a *App) qualityHistory(w http.ResponseWriter, r *http.Request, scope strin
  FROM codex_checks c LEFT JOIN codex_quality_runs j ON j.scope=c.scope AND j.cycle=c.cycle WHERE c.scope=?`
 	args := []any{scope}
 	if model := r.URL.Query().Get("model"); model != "" {
-		query += " AND model=?"
+		query += " AND c.model=?"
 		args = append(args, model)
 	}
 	if cursor, err := strconv.ParseInt(r.URL.Query().Get("before"), 10, 64); err == nil {

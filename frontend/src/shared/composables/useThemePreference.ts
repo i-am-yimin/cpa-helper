@@ -5,9 +5,25 @@ import type { ThemePreference } from '@/shared/types/api'
 const storageKey = 'cpa-helper-theme'
 const themeSwitchingClass = 'theme-switching'
 const themeSwitchingDurationMs = 180
-const preference = ref<ThemePreference>(
-  (localStorage.getItem(storageKey) as ThemePreference | null) ?? 'system',
-)
+function readStoredTheme(): ThemePreference {
+  try {
+    const raw = window.localStorage.getItem(storageKey)
+    if (raw === 'light' || raw === 'dark' || raw === 'system') return raw
+  } catch {
+    // Restricted storage / private mode fallback
+  }
+  return 'system'
+}
+
+function writeStoredTheme(value: ThemePreference): void {
+  try {
+    window.localStorage.setItem(storageKey, value)
+  } catch {
+    // Ignore storage quota / security errors
+  }
+}
+
+const preference = ref<ThemePreference>(readStoredTheme())
 const prefersDark = ref(window.matchMedia('(prefers-color-scheme: dark)').matches)
 const media = window.matchMedia('(prefers-color-scheme: dark)')
 const root = document.documentElement
@@ -33,7 +49,7 @@ media.addEventListener('change', handleMediaChange)
 watch(
   preference,
   (value) => {
-    localStorage.setItem(storageKey, value)
+    writeStoredTheme(value)
   },
   { immediate: true },
 )

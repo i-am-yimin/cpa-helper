@@ -185,15 +185,7 @@ const accountMenuItems = computed<NavigationItem[]>(() => [
     : []),
 ])
 
-const isAdmin = computed(() => {
-  if (currentUser.value) {
-    return currentUser.value.is_admin
-  }
-  if (!hasLoadedUser.value) {
-    return route.path.startsWith('/admin')
-  }
-  return false
-})
+const isAdmin = computed(() => Boolean(currentUser.value?.is_admin))
 const roleText = computed(() => (isAdmin.value ? t('管理员', 'Admin') : t('普通用户', 'User')))
 const accountText = computed(() => currentUser.value?.nickname?.trim() || currentUser.value?.username || t('当前账号', 'Current account'))
 const accountSecondaryText = computed(() => currentUser.value?.email?.trim() || currentUser.value?.username || roleText.value)

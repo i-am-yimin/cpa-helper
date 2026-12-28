@@ -342,7 +342,7 @@ func (a *App) handleOIDCCallback(w http.ResponseWriter, r *http.Request, cfg App
 	if err != nil {
 		return err
 	}
-	if err := security.SetAuthSessionCookie(w, user.ID, cfg.SessionSecret, "oidc", sessionID, strings.HasPrefix(cfg.OIDC.PublicURL, "https://")); err != nil {
+	if err := security.SetVersionedAuthSessionCookie(w, user.ID, cfg.SessionSecret, "oidc", sessionID, a.userSessionVersion(r.Context(), user.ID), strings.HasPrefix(cfg.OIDC.PublicURL, "https://") || security.RequestIsSecure(r)); err != nil {
 		return err
 	}
 	if oidcRequiresReauthentication(r) {

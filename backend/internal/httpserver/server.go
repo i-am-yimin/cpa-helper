@@ -30,6 +30,10 @@ func Run(ctx context.Context, cfg Config) error {
 		Addr:              addr,
 		Handler:           cfg.Handler,
 		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       30 * time.Second,
+		WriteTimeout:      60 * time.Second,
+		IdleTimeout:       120 * time.Second,
+		MaxHeaderBytes:    1 << 20,
 	}
 
 	errCh := make(chan error, 1)

@@ -17,11 +17,15 @@ const generatedAPIKeyLength = 52
 const generatedAPIKeyAlphabet = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
 
 type userPayload struct {
-	Username string  `json:"username"`
-	Password *string `json:"password"`
-	IsAdmin  bool    `json:"is_admin"`
-	Nickname string  `json:"nickname"`
-	GroupIDs *[]int  `json:"group_ids"`
+	Username       string   `json:"username"`
+	Password       *string  `json:"password"`
+	IsAdmin        bool     `json:"is_admin"`
+	Nickname       string   `json:"nickname"`
+	GroupIDs       *[]int   `json:"group_ids"`
+	QuotaSpecified bool     `json:"quota_specified,omitempty"`
+	DailyQuotaUSD  *float64 `json:"daily_quota_usd,omitempty"`
+	WeeklyQuotaUSD *float64 `json:"weekly_quota_usd,omitempty"`
+	Disabled       *bool    `json:"disabled,omitempty"`
 }
 
 type userAPIKeyBindPayload struct {
@@ -425,20 +429,44 @@ func (a *App) createUser(ctx context.Context, payload userPayload) (UserSummaryR
 		return UserSummaryResponse{}, err
 	}
 	lifetimeQuotaUSD, monthlyQuotaUSD, weeklyQuotaUSD, dailyQuotaUSD := newUserQuotaArgs(cfg.NewUserQuota)
+	if payload.QuotaSpecified {
+		daily, err := normalizedQuotaAmount(payload.DailyQuotaUSD)
+		if err != nil {
+			return UserSummaryResponse{}, err
+		}
+		weekly, err := normalizedQuotaAmount(payload.WeeklyQuotaUSD)
+		if err != nil {
+			return UserSummaryResponse{}, err
+		}
+		dailyQuotaUSD = quotaAmountArg(daily)
+		weeklyQuotaUSD = quotaAmountArg(weekly)
+	}
 	now := dbTime(time.Now())
-	result, err := a.db.InsertContext(ctx, `
+	var disabledAt any
+	if payload.Disabled != nil && *payload.Disabled {
+		disabledAt = now
+	}
+	tx, err := a.db.BeginTx(ctx, nil)
+	if err != nil {
+		return UserSummaryResponse{}, err
+	}
+	defer tx.Rollback()
+	result, err := tx.InsertContext(ctx, `
 		INSERT INTO users (
-			username, password_hash, password_salt, is_admin, nickname,
+			username, password_hash, password_salt, is_admin, nickname, disabled_at,
 			quota_lifetime_usd, quota_monthly_usd, quota_weekly_usd, quota_daily_usd,
 			created_at, updated_at
 		)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-	`, username, hashPassword(*payload.Password, salt), salt, payload.IsAdmin, nickname,
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	`, username, hashPassword(*payload.Password, salt), salt, payload.IsAdmin, nickname, disabledAt,
 		lifetimeQuotaUSD, monthlyQuotaUSD, weeklyQuotaUSD, dailyQuotaUSD, now, now)
 	if err != nil {
 		return UserSummaryResponse{}, err
 	}
 	id, _ := result.LastInsertId()
+	if err := tx.Commit(); err != nil {
+		return UserSummaryResponse{}, err
+	}
 	a.invalidateUsageUsers()
 	user, err := a.getUser(ctx, int(id))
 	if err != nil {
@@ -529,7 +557,7 @@ func (a *App) disableUser(ctx context.Context, id int) error {
 			return err
 		}
 	}
-	_, err = a.db.ExecContext(ctx, `UPDATE users SET disabled_at = ?, updated_at = ? WHERE id = ?`, dbTime(time.Now()), dbTime(time.Now()), id)
+	_, err = a.db.ExecContext(ctx, `UPDATE users SET disabled_at = ?, session_version = session_version + 1, updated_at = ? WHERE id = ?`, dbTime(time.Now()), dbTime(time.Now()), id)
 	if err == nil {
 		a.invalidateUsageUsers()
 	}
@@ -772,6 +800,17 @@ func (a *App) setCurrentUserAPIKeyDisabled(ctx context.Context, user *AuthUser, 
 }
 
 func (a *App) deleteCurrentUserAPIKey(ctx context.Context, user *AuthUser, apiKeyHash string) error {
+	var exists int
+	if err := a.db.QueryRowContext(ctx, `SELECT 1 FROM user_api_keys WHERE user_id = ? AND api_key_hash = ?`, user.ID, apiKeyHash).Scan(&exists); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return notFoundError("API KEY 不存在")
+		}
+		return err
+	}
+	// Remove from CPA before deleting locally so an unreachable CPA never leaves a dangling active key.
+	if err := a.removeRemoteAPIKeyHash(ctx, apiKeyHash); err != nil {
+		return err
+	}
 	result, err := a.db.ExecContext(ctx, `DELETE FROM user_api_keys WHERE user_id = ? AND api_key_hash = ?`, user.ID, apiKeyHash)
 	if err != nil {
 		return err
@@ -780,7 +819,8 @@ func (a *App) deleteCurrentUserAPIKey(ctx context.Context, user *AuthUser, apiKe
 	if affected == 0 {
 		return notFoundError("API KEY 不存在")
 	}
-	return a.removeRemoteAPIKeyHash(ctx, apiKeyHash)
+	a.notifyResourceGroupsChanged(ctx)
+	return nil
 }
 
 func (a *App) upsertUserAPIKey(ctx context.Context, userID int, apiKeyHash, apiKey, description string) error {

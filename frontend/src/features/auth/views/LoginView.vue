@@ -16,6 +16,7 @@ import { getSetupState, login, setupFirstAdmin } from '@/features/auth/api/authA
 import AuthShell from '@/features/auth/components/AuthShell.vue'
 import { setCurrentUser } from '@/features/auth/state/currentUser'
 import { useI18n } from '@/shared/i18n'
+import { buildSsoLoginPath, sanitizeRedirectPath } from '@/shared/utils/url'
 
 const route = useRoute()
 const router = useRouter()
@@ -37,13 +38,8 @@ const headingSubtitle = computed(() =>
   setupRequired.value ? t('首次使用前需要先录入管理员账号', 'Create an admin account before first use') : brandSubtitle.value,
 )
 const submitText = computed(() => (setupRequired.value ? t('创建并登录', 'Create and sign in') : t('登录', 'Sign in')))
-const casLoginHref = computed(() => {
-  const redirect = typeof route.query.redirect === 'string' && route.query.redirect.startsWith('/')
-    ? route.query.redirect
-    : '/'
-  return `/cas/login?returnTo=${encodeURIComponent(redirect)}`
-})
-const oidcLoginHref = computed(() => casLoginHref.value.replace('/cas/login', '/oidc/login'))
+const casLoginHref = computed(() => buildSsoLoginPath('cas', route.query.redirect))
+const oidcLoginHref = computed(() => buildSsoLoginPath('oidc', route.query.redirect))
 
 onMounted(async () => {
   try {
@@ -85,7 +81,7 @@ async function handleSubmit() {
       homePath = user.is_admin ? '/admin/usage' : '/account/usage'
       toast.success(t('登录成功', 'Signed in'))
     }
-    const redirect = typeof route.query.redirect === 'string' ? route.query.redirect : homePath
+    const redirect = sanitizeRedirectPath(route.query.redirect, homePath)
     await router.push(redirect)
   } catch (error) {
     errorMessage.value = errorText(error, '登录失败', 'Sign in failed')

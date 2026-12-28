@@ -99,6 +99,7 @@ export interface SettingsUpdatePayload {
   brand_subtitle_zh?: string
   brand_subtitle_en?: string
   management_key?: string
+  clear_management_key?: boolean
   collector_enabled?: boolean
   queue_name?: string
   batch_size?: number
@@ -1054,6 +1055,10 @@ export interface UserPayload {
   password?: string | undefined
   is_admin: boolean
   nickname: string
+  quota_specified?: boolean
+  daily_quota_usd?: number | null
+  weekly_quota_usd?: number | null
+  disabled?: boolean
 }
 
 export interface UserQuotaPayload {

@@ -96,6 +96,8 @@ type App struct {
 	creditWatchCancel         context.CancelFunc
 	creditWatchDone           chan struct{}
 	health                    healthRuntime
+	loginLimiterOnce          sync.Once
+	loginLimiter              *security.AuthRateLimiter
 }
 
 type AppError struct {
@@ -428,10 +430,47 @@ func (a *App) wrap(fn handlerFunc) http.HandlerFunc {
 	}
 }
 
+func (a *App) getLoginLimiter() *security.AuthRateLimiter {
+	a.loginLimiterOnce.Do(func() {
+		a.loginLimiter = security.NewAuthRateLimiter(20, 30)
+	})
+	return a.loginLimiter
+}
+
+func clientIPFromRequest(r *http.Request) string {
+	if r == nil {
+		return ""
+	}
+	if forwarded := strings.TrimSpace(r.Header.Get("X-Forwarded-For")); forwarded != "" {
+		if first := strings.TrimSpace(strings.Split(forwarded, ",")[0]); first != "" {
+			return first
+		}
+	}
+	host := strings.TrimSpace(r.RemoteAddr)
+	if idx := strings.LastIndex(host, ":"); idx > 0 {
+		return strings.Trim(host[:idx], "[]")
+	}
+	return host
+}
+
+func isAllowedOrigin(origin, reqHost string) bool {
+	if origin == "" {
+		return true
+	}
+	if origin == "http://127.0.0.1:5173" || origin == "http://localhost:5173" || origin == "http://127.0.0.1:5174" || origin == "http://localhost:5174" {
+		return true
+	}
+	parsed, err := url.Parse(origin)
+	if err != nil || parsed.Host == "" {
+		return false
+	}
+	return strings.EqualFold(parsed.Host, reqHost)
+}
+
 func withCORS(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		origin := r.Header.Get("Origin")
-		if origin == "http://127.0.0.1:5173" || origin == "http://localhost:5173" {
+		if origin == "http://127.0.0.1:5173" || origin == "http://localhost:5173" || origin == "http://127.0.0.1:5174" || origin == "http://localhost:5174" {
 			w.Header().Set("Access-Control-Allow-Origin", origin)
 			w.Header().Set("Access-Control-Allow-Credentials", "true")
 			w.Header().Set("Vary", "Origin")
@@ -441,6 +480,18 @@ func withCORS(next http.Handler) http.Handler {
 		if r.Method == http.MethodOptions {
 			w.WriteHeader(http.StatusNoContent)
 			return
+		}
+		// Defense-in-depth CSRF protection for state-changing API requests.
+		switch r.Method {
+		case http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete:
+			if strings.EqualFold(strings.TrimSpace(r.Header.Get("Sec-Fetch-Site")), "cross-site") {
+				writeAppError(w, forbiddenError("禁止跨站修改请求"))
+				return
+			}
+			if origin != "" && !isAllowedOrigin(origin, r.Host) {
+				writeAppError(w, forbiddenError("非法请求来源"))
+				return
+			}
 		}
 		next.ServeHTTP(w, r)
 	})
@@ -1220,6 +1271,7 @@ func (a *App) currentUser(ctx context.Context, r *http.Request) (*AuthUser, erro
 	}
 	const selectUser = `SELECT id, username, nickname, is_admin, cas_bound, cas_email, cas_avatar,
 		CAST(created_at AS TEXT), password_hash, password_salt,
+		session_version, must_change_password,
 		EXISTS(SELECT 1 FROM oidc_identities WHERE user_id = users.id)
 		FROM users WHERE `
 	var row *sql.Row
@@ -1232,6 +1284,7 @@ func (a *App) currentUser(ctx context.Context, r *http.Request) (*AuthUser, erro
 	}
 	user := AuthUser{}
 	var passwordHash, passwordSalt sql.NullString
+	var sessionVersion int
 	if err := row.Scan(
 		&user.ID,
 		&user.Username,
@@ -1243,12 +1296,24 @@ func (a *App) currentUser(ctx context.Context, r *http.Request) (*AuthUser, erro
 		&user.CreatedAt,
 		&passwordHash,
 		&passwordSalt,
+		&sessionVersion,
+		&user.MustChangePassword,
 		&user.OIDCBound,
 	); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, authenticationError("登录会话已失效")
 		}
 		return nil, err
+	}
+	tokenVersion := identity.SessionVersion
+	if tokenVersion < 1 {
+		tokenVersion = 1
+	}
+	if sessionVersion < 1 {
+		sessionVersion = 1
+	}
+	if tokenVersion != sessionVersion {
+		return nil, authenticationError("登录会话已失效")
 	}
 	applyAuthUserConfig(&user, cfg, passwordHash.Valid && passwordSalt.Valid)
 	if identity.AuthMethod == "oidc" {
@@ -1285,12 +1350,33 @@ func (a *App) adminUser(ctx context.Context, r *http.Request) (*AuthUser, error)
 	return user, nil
 }
 
+func (a *App) userSessionVersion(ctx context.Context, userID int) int {
+	var version int
+	if err := a.db.QueryRowContext(ctx, `SELECT session_version FROM users WHERE id = ?`, userID).Scan(&version); err != nil || version < 1 {
+		return 1
+	}
+	return version
+}
+
+func (a *App) bumpUserSessionVersion(ctx context.Context, userID int) error {
+	_, err := a.db.ExecContext(ctx, `UPDATE users SET session_version = session_version + 1, updated_at = ? WHERE id = ?`, dbTime(time.Now()), userID)
+	return err
+}
+
 func setSessionCookie(w http.ResponseWriter, userID int, secret string) error {
 	return security.SetSessionCookie(w, userID, secret)
 }
 
+func setSessionCookieForRequest(w http.ResponseWriter, r *http.Request, userID int, secret string, sessionVersion int) error {
+	return security.SetVersionedAuthSessionCookie(w, userID, secret, "local", "", sessionVersion, security.RequestIsSecure(r))
+}
+
 func clearSessionCookie(w http.ResponseWriter) {
 	security.ClearSessionCookie(w)
+}
+
+func clearSessionCookieForRequest(w http.ResponseWriter, r *http.Request) {
+	security.ClearSessionCookieSecure(w, security.RequestIsSecure(r))
 }
 
 func nonBlank(value, fallback string) string {

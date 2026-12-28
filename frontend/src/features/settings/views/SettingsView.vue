@@ -65,6 +65,7 @@ const flowControlPanel = ref<InstanceType<typeof FlowControlPanel> | null>(null)
 const tutorialManager = ref<InstanceType<typeof TutorialManager> | null>(null)
 const activeTab = ref('general')
 const showManagementKey = ref(false)
+const managementKeySet = ref(false)
 const oidcSecretSet = ref(false)
 
 const settingsForm = reactive({
@@ -185,7 +186,8 @@ async function refresh(reloadPanels = false) {
     settingsForm.brand_name_en = settings.brand_name_en
     settingsForm.brand_subtitle_zh = settings.brand_subtitle_zh
     settingsForm.brand_subtitle_en = settings.brand_subtitle_en
-    settingsForm.management_key = settings.management_key
+    settingsForm.management_key = ''
+    managementKeySet.value = settings.management_key_set
     settingsForm.collector_enabled = settings.collector_enabled
     settingsForm.batch_size = settings.batch_size
     settingsForm.poll_interval_seconds = settings.poll_interval_seconds
@@ -245,7 +247,7 @@ async function saveSettings() {
       brand_name_en: settingsForm.brand_name_en,
       brand_subtitle_zh: settingsForm.brand_subtitle_zh,
       brand_subtitle_en: settingsForm.brand_subtitle_en,
-      management_key: settingsForm.management_key,
+      ...(settingsForm.management_key.trim() ? { management_key: settingsForm.management_key.trim() } : {}),
       collector_enabled: settingsForm.collector_enabled,
       batch_size: settingsForm.batch_size,
       poll_interval_seconds: settingsForm.poll_interval_seconds,
@@ -277,7 +279,8 @@ async function saveSettings() {
       keeperPanel?.saveSettings(),
       cpaPanel?.saveSettings(),
     ])
-    settingsForm.management_key = saved.management_key
+    settingsForm.management_key = ''
+    managementKeySet.value = saved.management_key_set
     window.dispatchEvent(new CustomEvent('cpa:branding-updated', {
       detail: {
         brand_name_zh: saved.brand_name_zh,
@@ -449,7 +452,7 @@ onMounted(() => refresh(false))
                           id="management-key"
                           v-model="settingsForm.management_key"
                           :type="showManagementKey ? 'text' : 'password'"
-                          :placeholder="t('请输入 CLIProxyAPI 管理密钥', 'Enter the CLIProxyAPI management key')"
+                          :placeholder="managementKeySet ? t('已配置管理密钥，留空保持不变', 'Management key is configured; leave blank to keep') : t('请输入 CLIProxyAPI 管理密钥', 'Enter the CLIProxyAPI management key')"
                         />
                         <InputGroupAddon align="inline-end">
                           <InputGroupButton

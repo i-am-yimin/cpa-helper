@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"cpa-helper/backend/internal/platform/database"
+	"cpa-helper/backend/internal/security"
 )
 
 const defaultModelsDevPricingURL = "https://models.dev/api.json"
@@ -817,10 +818,15 @@ func (a *App) handleSyncModelsDevPrices(w http.ResponseWriter, r *http.Request) 
 	if err != nil {
 		return err
 	}
-	client, err := pricingSyncHTTPClient(30*time.Second, cfg.PricingSyncProxy)
+	if err := security.ValidateExternalURL(r.Context(), sourceURL, cfg.PricingSyncProxy.Enabled); err != nil {
+		return validationError("价格同步地址不安全或不被允许")
+	}
+	client, cleanupTransport, err := pricingSyncHTTPClient(30*time.Second, cfg.PricingSyncProxy)
 	if err != nil {
 		return err
 	}
+	defer cleanupTransport()
+	client.CheckRedirect = security.SafeRedirectChecker(cfg.PricingSyncProxy.Enabled)
 	req, err := http.NewRequestWithContext(r.Context(), http.MethodGet, sourceURL, nil)
 	if err != nil {
 		return validationError("下载 models.dev 价格数据失败")
@@ -1298,27 +1304,28 @@ func normalizedFastMultiplier(value float64) float64 {
 	return value
 }
 
-func pricingSyncHTTPClient(timeout time.Duration, proxyCfg PricingSyncProxyConfig) (*http.Client, error) {
+func pricingSyncHTTPClient(timeout time.Duration, proxyCfg PricingSyncProxyConfig) (*http.Client, func(), error) {
+	noop := func() {}
 	client := httpClient(timeout)
 	if !proxyCfg.Enabled {
-		return client, nil
+		return client, noop, nil
 	}
 	normalized, err := normalizePricingSyncProxyConfig(proxyCfg)
 	if err != nil {
-		return nil, err
+		return nil, noop, err
 	}
 	proxyURL, err := url.Parse(normalized.ProxyURL)
 	if err != nil {
-		return nil, validationError("代理地址必须是有效的 http://、https:// 或 socks5:// 地址")
+		return nil, noop, validationError("代理地址必须是有效的 http://、https:// 或 socks5:// 地址")
 	}
 	transport, ok := http.DefaultTransport.(*http.Transport)
 	if !ok {
-		return nil, fmt.Errorf("default HTTP transport has unexpected type")
+		return nil, noop, fmt.Errorf("default HTTP transport has unexpected type")
 	}
 	cloned := transport.Clone()
 	cloned.Proxy = http.ProxyURL(proxyURL)
 	client.Transport = cloned
-	return client, nil
+	return client, cloned.CloseIdleConnections, nil
 }
 
 func normalizePricingSyncProxyConfig(input PricingSyncProxyConfig) (PricingSyncProxyConfig, error) {

@@ -235,6 +235,8 @@ func requireSchemaShape(ctx context.Context, db *database.DB) error {
 		{"app_settings", "new_user_quota_monthly_usd"},
 		{"app_settings", "new_user_quota_lifetime_usd"},
 		{"users", "username"},
+		{"users", "session_version"},
+		{"users", "must_change_password"},
 		{"users", "cas_bound"},
 		{"users", "cas_email"},
 		{"users", "cas_avatar"},
@@ -299,13 +301,70 @@ func requireSchemaShape(ctx context.Context, db *database.DB) error {
 		{"user_tags", "name"},
 		{"resource_tags", "name"},
 		{"authorization_policies", "effect"},
+		{"usage_ingest_dlq", "payload"},
+		{"usage_observability_hourly", "bucket_start"},
 	}
-	for _, item := range required {
-		ok, err := columnExists(ctx, db, item.table, item.column)
-		if err != nil {
+	if db.Postgres {
+		return requirePostgresSchemaShape(ctx, db, required)
+	}
+	return requireSQLiteSchemaShape(ctx, db, required)
+}
+
+func requirePostgresSchemaShape(ctx context.Context, db *database.DB, required []struct{ table, column string }) error {
+	rows, err := db.QueryContext(ctx, `SELECT table_name, column_name FROM information_schema.columns WHERE table_schema = 'public'`)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	existing := make(map[string]struct{}, 256)
+	for rows.Next() {
+		var table, col string
+		if err := rows.Scan(&table, &col); err != nil {
 			return err
 		}
-		if !ok {
+		existing[table+"."+col] = struct{}{}
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for _, item := range required {
+		if _, ok := existing[item.table+"."+item.column]; !ok {
+			return fmt.Errorf("%w: missing schema column %s.%s; run `cpa-helper migrate`", ErrDatabaseNeedsMigration, item.table, item.column)
+		}
+	}
+	return nil
+}
+
+func requireSQLiteSchemaShape(ctx context.Context, db *database.DB, required []struct{ table, column string }) error {
+	tableCols := make(map[string]map[string]struct{}, 48)
+	for _, item := range required {
+		cols, loaded := tableCols[item.table]
+		if !loaded {
+			cols = make(map[string]struct{})
+			rows, err := db.QueryContext(ctx, `PRAGMA table_info("`+item.table+`")`)
+			if err != nil {
+				return err
+			}
+			for rows.Next() {
+				var cid int
+				var name, columnType string
+				var notNull int
+				var defaultValue any
+				var pk int
+				if err := rows.Scan(&cid, &name, &columnType, &notNull, &defaultValue, &pk); err != nil {
+					_ = rows.Close()
+					return err
+				}
+				cols[name] = struct{}{}
+			}
+			if err := rows.Err(); err != nil {
+				_ = rows.Close()
+				return err
+			}
+			_ = rows.Close()
+			tableCols[item.table] = cols
+		}
+		if _, ok := cols[item.column]; !ok {
 			return fmt.Errorf("%w: missing schema column %s.%s; run `cpa-helper migrate`", ErrDatabaseNeedsMigration, item.table, item.column)
 		}
 	}
