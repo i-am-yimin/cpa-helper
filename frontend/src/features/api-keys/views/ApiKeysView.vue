@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import { quotaStatusTitle } from '@/features/quota/status'
 import type { Component } from 'vue'
-import { computed, onMounted, ref, watch } from 'vue'
-import TutorialGuide from '@/features/tutorials/components/TutorialGuide.vue'
+import { computed, defineAsyncComponent, onMounted, ref, watch } from 'vue'
+const TutorialGuide = defineAsyncComponent(() => import('@/features/tutorials/components/TutorialGuide.vue'))
 import { toast } from 'vue-sonner'
 import {
   Alert,
@@ -762,18 +762,29 @@ function confirmToggleApiKey(row: UserApiKeySummary) {
 async function refresh() {
   isLoading.value = true
   try {
-    const [nextApiKeys, overview, quota, guide] = await Promise.all([
+    const [keysResult, overviewResult, quotaResult, guideResult] = await Promise.allSettled([
       listApiKeys(),
       getUsageOverview({ scope: 'account' }, false),
       getCurrentUserQuota(),
       getModelRequestGuide(),
     ])
-    apiKeys.value = nextApiKeys
-    availableModels.value = null
-    page.value = Math.min(page.value, Math.max(1, Math.ceil(nextApiKeys.length / pageSize)))
-    usageSummary.value = overview.summary
-    quotaStatus.value = quota
-    modelRequestGuide.value = guide
+    if (keysResult.status === 'fulfilled') {
+      const nextApiKeys = keysResult.value
+      apiKeys.value = nextApiKeys
+      availableModels.value = null
+      page.value = Math.min(page.value, Math.max(1, Math.ceil(nextApiKeys.length / pageSize)))
+    } else {
+      message.error(errorText(keysResult.reason, '加载 API 密钥失败', 'Failed to load API keys'))
+    }
+    if (overviewResult.status === 'fulfilled') {
+      usageSummary.value = overviewResult.value.summary
+    }
+    if (quotaResult.status === 'fulfilled') {
+      quotaStatus.value = quotaResult.value
+    }
+    if (guideResult.status === 'fulfilled') {
+      modelRequestGuide.value = guideResult.value
+    }
     if (editingApiKeyHash.value) {
       const current = apiKeys.value.find((item) => item.api_key_hash === editingApiKeyHash.value)
       if (!current) {
@@ -781,8 +792,6 @@ async function refresh() {
         editingApiKeyHash.value = null
       }
     }
-  } catch (error) {
-    message.error(errorText(error, '加载 API 密钥失败', 'Failed to load API keys'))
   } finally {
     isLoading.value = false
   }

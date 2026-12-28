@@ -1406,36 +1406,18 @@ function telegramHref(value: string | null | undefined): string | null {
 }
 
 .shop-card.is-favorite {
-  --favorite-ink: var(--cpa-text-strong);
-  --favorite-text: var(--cpa-text-muted);
-  --favorite-muted: var(--cpa-text-muted);
-  --favorite-accent: var(--cpa-text-muted);
-  --favorite-border: color-mix(in srgb, #d97706 28%, var(--cpa-border));
-  --favorite-bg: color-mix(in srgb, #fffbeb 68%, var(--cpa-surface));
-  --favorite-panel: color-mix(in srgb, #fffbeb 78%, var(--cpa-surface-muted));
-  --favorite-product-bg: color-mix(in srgb, #fef3c7 46%, var(--cpa-surface-raised));
-  --favorite-link-bg: color-mix(in srgb, #fffbeb 62%, transparent);
-  --favorite-link-bg-hover: color-mix(in srgb, #fef3c7 56%, transparent);
-  --favorite-chip-bg: color-mix(in srgb, #fffbeb 74%, var(--cpa-surface-muted));
-  --favorite-chip-strong-bg: color-mix(in srgb, #fef3c7 62%, var(--cpa-surface-muted));
-  border-color: var(--favorite-border);
-  background: var(--favorite-bg);
-}
-
-:root.dark .shop-card.is-favorite {
-  --favorite-ink: #f7f2e8;
-  --favorite-text: #cdbf9f;
-  --favorite-muted: #bfae8e;
-  --favorite-accent: #f4c56a;
-  --favorite-border: rgb(201 145 54 / 45%);
-  --favorite-bg: linear-gradient(180deg, rgb(126 87 28 / 28%), rgb(56 43 25 / 52%)),
-    var(--cpa-surface);
-  --favorite-panel: rgb(48 42 30 / 78%);
-  --favorite-product-bg: rgb(58 48 30 / 82%);
-  --favorite-link-bg: rgb(245 190 90 / 10%);
-  --favorite-link-bg-hover: rgb(245 190 90 / 16%);
-  --favorite-chip-bg: rgb(44 39 31 / 86%);
-  --favorite-chip-strong-bg: rgb(70 53 27 / 88%);
+  --favorite-ink: var(--foreground);
+  --favorite-text: var(--muted-foreground);
+  --favorite-muted: var(--muted-foreground);
+  --favorite-accent: var(--cpa-warning);
+  --favorite-border: color-mix(in srgb, var(--cpa-warning) 34%, var(--cpa-glass-border));
+  --favorite-bg: color-mix(in srgb, var(--cpa-warning-weak) 45%, var(--cpa-glass-plate-fast));
+  --favorite-panel: color-mix(in srgb, var(--cpa-warning-weak) 32%, var(--cpa-glass-slot));
+  --favorite-product-bg: color-mix(in srgb, var(--cpa-warning-weak) 36%, var(--cpa-glass-control));
+  --favorite-link-bg: color-mix(in srgb, var(--cpa-warning-weak) 52%, transparent);
+  --favorite-link-bg-hover: color-mix(in srgb, var(--cpa-warning-weak) 76%, transparent);
+  --favorite-chip-bg: color-mix(in srgb, var(--cpa-warning-weak) 30%, var(--cpa-glass-slot));
+  --favorite-chip-strong-bg: color-mix(in srgb, var(--cpa-warning-weak) 56%, var(--cpa-glass-slot));
   border-color: var(--favorite-border);
   background: var(--favorite-bg);
 }
@@ -1491,13 +1473,13 @@ function telegramHref(value: string | null | undefined): string | null {
 }
 
 .shop-card.is-favorite .external-link {
-  border-color: color-mix(in srgb, #d97706 24%, var(--cpa-border));
+  border-color: color-mix(in srgb, var(--cpa-warning) 28%, var(--cpa-border));
   color: var(--favorite-accent);
   background: var(--favorite-link-bg);
 }
 
 .shop-card.is-favorite .external-link:hover {
-  border-color: color-mix(in srgb, #d97706 38%, var(--cpa-border));
+  border-color: color-mix(in srgb, var(--cpa-warning) 44%, var(--cpa-border));
   background: var(--favorite-link-bg-hover);
 }
 
@@ -1577,7 +1559,7 @@ function telegramHref(value: string | null | undefined): string | null {
 }
 
 .shop-card.is-favorite .shop-notes {
-  border-color: color-mix(in srgb, #d97706 18%, var(--cpa-border));
+  border-color: color-mix(in srgb, var(--cpa-warning) 22%, var(--cpa-border));
   color: var(--favorite-muted);
   background: var(--favorite-panel);
 }
@@ -1606,14 +1588,14 @@ function telegramHref(value: string | null | undefined): string | null {
   min-width: 0;
   min-height: 72px;
   padding: 9px 10px;
-  border: 1px solid color-mix(in srgb, #15803d 24%, var(--cpa-border));
-  border-radius: var(--cpa-radius-sm);
-  background: color-mix(in srgb, #22c55e 9%, var(--cpa-surface-raised));
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.24);
+  border: 1px solid color-mix(in srgb, var(--cpa-success) 26%, var(--cpa-border));
+  border-radius: 14px;
+  background: color-mix(in srgb, var(--cpa-success-weak) 42%, var(--cpa-glass-control));
+  box-shadow: inset 0 1px 0 var(--cpa-glass-top);
 }
 
 .shop-card.is-favorite .product-item {
-  border-color: color-mix(in srgb, #d97706 24%, var(--cpa-border));
+  border-color: color-mix(in srgb, var(--cpa-warning) 28%, var(--cpa-border));
   background: var(--favorite-product-bg);
 }
 
@@ -1668,13 +1650,13 @@ function telegramHref(value: string | null | undefined): string | null {
 }
 
 .shop-card.is-favorite .product-meta span {
-  border-color: color-mix(in srgb, #d97706 16%, var(--cpa-border));
+  border-color: color-mix(in srgb, var(--cpa-warning) 20%, var(--cpa-border));
   color: var(--favorite-muted);
   background: var(--favorite-chip-bg);
 }
 
 .shop-card.is-favorite .product-meta span:first-child {
-  border-color: color-mix(in srgb, #d97706 28%, var(--cpa-border));
+  border-color: color-mix(in srgb, var(--cpa-warning) 32%, var(--cpa-border));
   color: var(--favorite-accent);
   background: var(--favorite-chip-strong-bg);
 }

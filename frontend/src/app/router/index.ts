@@ -106,9 +106,21 @@ export const router = createRouter({
           meta: { requiresAdmin: true },
         },
         {
+          path: 'admin/access/tags',
+          name: 'admin-access-tags',
+          redirect: { path: '/admin/access', query: { tab: 'user-tags' } },
+          meta: { requiresAdmin: true },
+        },
+        {
           path: 'admin/pricing',
           name: 'admin-pricing',
           component: () => import('@/features/pricing/views/ModelPricesView.vue'),
+          meta: { requiresAdmin: true },
+        },
+        {
+          path: 'admin/card-shops',
+          name: 'admin-card-shops',
+          component: () => import('@/features/card-shops/views/CardShopsView.vue'),
           meta: { requiresAdmin: true },
         },
         {

@@ -21,6 +21,14 @@ export function isUnauthorizedApiError(error: unknown): boolean {
   return error instanceof ApiRequestError && error.status === 401
 }
 
+export function isAbortError(error: unknown): boolean {
+  return error instanceof DOMException && error.name === 'AbortError'
+}
+
+export interface ApiRequestOptions {
+  signal?: AbortSignal
+}
+
 function isApiErrorPayload(value: unknown): value is ApiErrorPayload {
   if (!value || typeof value !== 'object') {
     return false
@@ -81,38 +89,38 @@ function toQuery(params: Record<string, string | number | boolean | undefined>):
 }
 
 export const apiClient = {
-  async getBlob(path: string, params: Record<string, string | number | boolean | undefined> = {}) {
-    const response = await requestResponse(`${path}${toQuery(params)}`)
+  async getBlob(path: string, params: Record<string, string | number | boolean | undefined> = {}, options?: ApiRequestOptions) {
+    const response = await requestResponse(`${path}${toQuery(params)}`, { signal: options?.signal })
     return response.blob()
   },
-  get<T>(path: string, params: Record<string, string | number | boolean | undefined> = {}) {
-    return request<T>(`${path}${toQuery(params)}`)
+  get<T>(path: string, params: Record<string, string | number | boolean | undefined> = {}, options?: ApiRequestOptions) {
+    return request<T>(`${path}${toQuery(params)}`, { signal: options?.signal })
   },
-  post<T>(path: string, body?: unknown) {
-    const init: RequestInit = { method: 'POST' }
+  post<T>(path: string, body?: unknown, options?: ApiRequestOptions) {
+    const init: RequestInit = { method: 'POST', signal: options?.signal }
     if (body !== undefined) {
       init.body = JSON.stringify(body)
     }
     return request<T>(path, init)
   },
-  put<T>(path: string, body?: unknown) {
-    const init: RequestInit = { method: 'PUT' }
+  put<T>(path: string, body?: unknown, options?: ApiRequestOptions) {
+    const init: RequestInit = { method: 'PUT', signal: options?.signal }
     if (body !== undefined) {
       init.body = JSON.stringify(body)
     }
     return request<T>(path, init)
   },
-  patch<T>(path: string, body?: unknown) {
-    const init: RequestInit = { method: 'PATCH' }
+  patch<T>(path: string, body?: unknown, options?: ApiRequestOptions) {
+    const init: RequestInit = { method: 'PATCH', signal: options?.signal }
     if (body !== undefined) {
       init.body = JSON.stringify(body)
     }
     return request<T>(path, init)
   },
-  postForm<T>(path: string, body: FormData) {
-    return request<T>(path, { method: 'POST', body })
+  postForm<T>(path: string, body: FormData, options?: ApiRequestOptions) {
+    return request<T>(path, { method: 'POST', body, signal: options?.signal })
   },
-  delete<T = void>(path: string): Promise<T> {
-    return request<T>(path, { method: 'DELETE' })
+  delete<T = void>(path: string, options?: ApiRequestOptions): Promise<T> {
+    return request<T>(path, { method: 'DELETE', signal: options?.signal })
   },
 }

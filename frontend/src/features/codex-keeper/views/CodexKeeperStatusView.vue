@@ -1,12 +1,13 @@
 <script setup lang="ts">
-import CodexReauthorize from '../components/CodexReauthorize.vue'
-import CodexAlerts from '../components/CodexAlerts.vue'
-import CodexQuality from '../components/CodexQuality.vue'
+import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import { subscribeRealtime } from '@/shared/api/realtime'
+const CodexReauthorize = defineAsyncComponent(() => import('../components/CodexReauthorize.vue'))
+const CodexAlerts = defineAsyncComponent(() => import('../components/CodexAlerts.vue'))
+const CodexQuality = defineAsyncComponent(() => import('../components/CodexQuality.vue'))
 import { healthSummary, healthLabel, qualityNext, type HealthSummary } from '../api/health'
 import { disabledLabel } from '@/features/codex-keeper/credentialStatus'
 import KeeperWindowStatus from '@/features/codex-keeper/components/KeeperWindowStatus.vue'
 import type { KeeperWindowUsageStatus } from '@/shared/types/api'
-import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { toast } from 'vue-sonner'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
@@ -927,7 +928,10 @@ async function loadAntigravityQuota(account: CodexKeeperAccount, force = false) 
   }
 }
 
+let isViewDisposed = false
+
 async function loadVisibleAntigravityQuotas() {
+  if (isViewDisposed || document.hidden) return
   const pending = visibleListAccounts.value.filter((account) => {
     if (!isAntigravityCredential(account) || account.disabled) return false
     const quota = antigravityQuotas.value[account.name]
@@ -939,6 +943,7 @@ async function loadVisibleAntigravityQuotas() {
     return Date.now() - Date.parse(quota.attempted_at) >= ttl || resetDue
   })
   for (let offset = 0; offset < pending.length; offset += 4) {
+    if (isViewDisposed) return
     await Promise.all(pending.slice(offset, offset + 4).map((account) => loadAntigravityQuota(account)))
   }
 }
@@ -1407,8 +1412,10 @@ async function loadKeeperStatus() {
   }
 }
 
+const selectedAccountKeySet = computed(() => new Set(selectedAccountKeys.value))
+
 function isAccountSelected(account: CodexKeeperAccount): boolean {
-  return selectedAccountKeys.value.includes(account.name)
+  return selectedAccountKeySet.value.has(account.name)
 }
 
 function setAccountSelected(account: CodexKeeperAccount, selected: boolean | 'indeterminate') {
@@ -2531,13 +2538,22 @@ function sleep(ms: number) {
 
 async function pollKeeperModeUntilIdle(mode: KeeperPollMode) {
   const token = ++keeperPollTokens[mode]
+  let consecutiveErrors = 0
+  const maxConsecutiveErrors = 12
   for (;;) {
-    await sleep(REFRESH_STATUS_POLL_INTERVAL_MS)
-    if (token !== keeperPollTokens[mode]) {
+    const delay = consecutiveErrors > 0
+      ? Math.min(REFRESH_STATUS_POLL_INTERVAL_MS * (2 ** Math.min(consecutiveErrors, 4)), 15_000)
+      : REFRESH_STATUS_POLL_INTERVAL_MS
+    await sleep(delay)
+    if (isViewDisposed || token !== keeperPollTokens[mode]) {
       return
+    }
+    if (document.hidden) {
+      continue
     }
     try {
       const status = await getCodexKeeperStatus()
+      consecutiveErrors = 0
       keeperStatus.value = status
       const runningModes = status.running_modes ?? []
       const modeRunning = runningModes.length > 0 ? runningModes.includes(mode) : status.running
@@ -2547,7 +2563,10 @@ async function pollKeeperModeUntilIdle(mode: KeeperPollMode) {
       await loadAccounts()
       return
     } catch {
-      continue
+      consecutiveErrors += 1
+      if (consecutiveErrors >= maxConsecutiveErrors) {
+        return
+      }
     }
   }
 }
@@ -2673,17 +2692,31 @@ watch(visibleListAccounts, () => {
   void loadVisibleAntigravityQuotas()
 })
 
+let unsubscribeKeeperStatus: (() => void) | undefined
+let unsubscribeKeeperAccounts: (() => void) | undefined
+
 onMounted(() => {
+  isViewDisposed = false
   void loadAccounts()
   keeperStatusTimer = window.setInterval(() => {
+    if (document.hidden) return
     relativeTimeNow.value = Date.now()
     void loadKeeperStatus()
-    if (!document.hidden) void loadHealth()
+    void loadHealth()
     void loadVisibleAntigravityQuotas()
   }, KEEPER_STATUS_POLL_INTERVAL_MS)
+  unsubscribeKeeperStatus = subscribeRealtime('keeper.status', () => {
+    if (!document.hidden) void loadKeeperStatus()
+  })
+  unsubscribeKeeperAccounts = subscribeRealtime('keeper.accounts', () => {
+    if (!document.hidden) void loadAccounts()
+  })
 })
 
 onBeforeUnmount(() => {
+  isViewDisposed = true
+  unsubscribeKeeperStatus?.()
+  unsubscribeKeeperAccounts?.()
   keeperPollTokens.once += 1
   keeperPollTokens.accounts += 1
   oauthPollToken += 1

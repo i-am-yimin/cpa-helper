@@ -18,7 +18,7 @@ import {
   Trash2Icon,
   TriangleAlertIcon,
 } from '@lucide/vue'
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, defineAsyncComponent, onMounted, reactive, ref } from 'vue'
 import { toast } from 'vue-sonner'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
@@ -41,10 +41,10 @@ import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectVa
 import { Switch } from '@/components/ui/switch'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 
-import CodexKeeperSettingsPanel from '@/features/codex-keeper/components/CodexKeeperSettingsPanel.vue'
-import CPAConfigPanel from '@/features/settings/components/CPAConfigPanel.vue'
-import FlowControlPanel from '@/features/settings/components/FlowControlPanel.vue'
-import TutorialManager from '@/features/tutorials/components/TutorialManager.vue'
+const CodexKeeperSettingsPanel = defineAsyncComponent(() => import('@/features/codex-keeper/components/CodexKeeperSettingsPanel.vue'))
+const CPAConfigPanel = defineAsyncComponent(() => import('@/features/settings/components/CPAConfigPanel.vue'))
+const FlowControlPanel = defineAsyncComponent(() => import('@/features/settings/components/FlowControlPanel.vue'))
+const TutorialManager = defineAsyncComponent(() => import('@/features/tutorials/components/TutorialManager.vue'))
 import {
   getCollectorStatus,
   getSettings,
@@ -59,10 +59,15 @@ const { errorText, serverText, t } = useI18n()
 const isLoading = ref(false)
 const isSaving = ref(false)
 const collectorStatus = ref<CollectorStatus | null>(null)
-const keeperSettingsPanel = ref<InstanceType<typeof CodexKeeperSettingsPanel> | null>(null)
-const cpaConfigPanel = ref<InstanceType<typeof CPAConfigPanel> | null>(null)
-const flowControlPanel = ref<InstanceType<typeof FlowControlPanel> | null>(null)
-const tutorialManager = ref<InstanceType<typeof TutorialManager> | null>(null)
+interface ReloadablePanel {
+  reload: () => Promise<void>
+  validateSettings?: () => void
+  saveSettings?: () => Promise<void>
+}
+const keeperSettingsPanel = ref<ReloadablePanel | null>(null)
+const cpaConfigPanel = ref<ReloadablePanel | null>(null)
+const flowControlPanel = ref<ReloadablePanel | null>(null)
+const tutorialManager = ref<ReloadablePanel | null>(null)
 const activeTab = ref('general')
 const showManagementKey = ref(false)
 const managementKeySet = ref(false)
@@ -227,8 +232,8 @@ async function saveSettings() {
   try {
     const keeperPanel = keeperSettingsPanel.value
     const cpaPanel = cpaConfigPanel.value
-    keeperPanel?.validateSettings()
-    cpaPanel?.validateSettings()
+    keeperPanel?.validateSettings?.()
+    cpaPanel?.validateSettings?.()
 
     const quotaAmounts = [
       settingsForm.new_user_quota_daily_usd,
@@ -276,8 +281,8 @@ async function saveSettings() {
     }
     const saved = await updateSettings(payload)
     await Promise.all([
-      keeperPanel?.saveSettings(),
-      cpaPanel?.saveSettings(),
+      keeperPanel?.saveSettings?.(),
+      cpaPanel?.saveSettings?.(),
     ])
     settingsForm.management_key = ''
     managementKeySet.value = saved.management_key_set
@@ -787,7 +792,7 @@ onMounted(() => refresh(false))
         </Card>
       </TabsContent>
 
-      <TabsContent value="inspection" force-mount class="settings-tab-content">
+      <TabsContent value="inspection" class="settings-tab-content">
         <CodexKeeperSettingsPanel ref="keeperSettingsPanel" />
       </TabsContent>
 

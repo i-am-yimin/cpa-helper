@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { toast } from 'vue-sonner'
+import { subscribeRealtime } from '@/shared/api/realtime'
 import { Button } from '@/components/ui/button'
 import {
   Card,
@@ -271,16 +272,22 @@ function updateRulePriority(rule: CodexKeeperPriorityRule, value: string | numbe
 
 defineExpose({ saveSettings, validateSettings, reload: loadAll })
 
+let unsubscribeStatus: (() => void) | undefined
+
 onMounted(() => {
   void loadAll()
   statusTimer = window.setInterval(() => {
-    void loadStatus()
-  }, 3000)
+    if (!document.hidden) void loadStatus()
+  }, 5000)
+  unsubscribeStatus = subscribeRealtime('keeper.status', () => {
+    if (!document.hidden) void loadStatus()
+  })
 })
 
 watch(() => form.schedule_cron, queueSchedulePreview)
 
 onBeforeUnmount(() => {
+  unsubscribeStatus?.()
   if (statusTimer !== undefined) {
     window.clearInterval(statusTimer)
   }

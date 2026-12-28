@@ -7,8 +7,8 @@ import type {
   CardShopsResponse,
 } from '@/shared/types/api'
 
-export function getCardShops(): Promise<CardShopsResponse> {
-  return apiClient.get<CardShopsResponse>('/card-shops')
+export function getCardShops(force = false): Promise<CardShopsResponse> {
+  return apiClient.get<CardShopsResponse>('/card-shops', force ? { refresh: '1' } : {})
 }
 
 export function getCardShopFavorites(): Promise<CardShopFavoritesResponse> {

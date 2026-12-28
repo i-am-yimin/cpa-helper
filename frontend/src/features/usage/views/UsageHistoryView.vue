@@ -119,11 +119,11 @@ const RATE_WINDOW_MINUTES = 10
 const HOUR_MS = 60 * 60 * 1000
 const DAY_MS = 24 * HOUR_MS
 const DISTRIBUTION_CHART_COLORS = [
-  { token: '--cpa-chart-1', fallback: '#2563eb' },
-  { token: '--cpa-chart-2', fallback: '#06b6d4' },
-  { token: '--cpa-chart-3', fallback: '#8b5cf6' },
-  { token: '--cpa-chart-4', fallback: '#f59e0b' },
-  { token: '--cpa-chart-5', fallback: '#16a34a' },
+  { token: '--cpa-chart-1', fallback: '#0066df' },
+  { token: '--cpa-chart-2', fallback: '#1284a8' },
+  { token: '--cpa-chart-3', fallback: '#5b6ee1' },
+  { token: '--cpa-chart-4', fallback: '#b86a12' },
+  { token: '--cpa-chart-5', fallback: '#5d7392' },
 ] as const
 
 const route = useRoute()
@@ -202,7 +202,11 @@ function initialRange(): [number, number] | null {
   const startQuery = typeof route.query.start === 'string' ? route.query.start : ''
   const endQuery = typeof route.query.end === 'string' ? route.query.end : ''
   if (startQuery && endQuery) {
-    return [new Date(startQuery).getTime(), new Date(endQuery).getTime()]
+    const startMs = new Date(startQuery).getTime()
+    const endMs = new Date(endQuery).getTime()
+    if (Number.isFinite(startMs) && Number.isFinite(endMs) && startMs <= endMs) {
+      return [startMs, endMs]
+    }
   }
   return null
 }

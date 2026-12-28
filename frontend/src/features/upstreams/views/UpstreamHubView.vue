@@ -13,6 +13,7 @@ import {
 } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { toast } from 'vue-sonner'
+import { subscribeRealtime } from '@/shared/api/realtime'
 import {
   ArrowDownWideNarrow,
   ChevronRight,
@@ -108,11 +109,13 @@ const quotaLoading = reactive(new Set<string>())
 const upstreamUsage = ref<UpstreamUsageResponse | null>(null)
 const upstreamUsageLoading = ref(false)
 const upstreamUsageError = ref('')
-const upstreamUsageRange = computed(() => {
+let upstreamUsagePendingReload = false
+function buildUpstreamUsageRange() {
   const end = new Date()
   const start = new Date(end.getTime() - 7 * 24 * 60 * 60 * 1000)
   return { start: start.toISOString(), end: end.toISOString(), label: t('近 7 天', 'Last 7 days') }
-})
+}
+const upstreamUsageRange = computed(() => buildUpstreamUsageRange())
 const expanded = reactive(new Set<string>()),
   busy = ref(''),
   schedulerPhase = ref('unknown'),
@@ -355,16 +358,23 @@ function upstreamUsageForRow(row: Row) {
   return upstreamUsage.value.sections[row.section]?.[row.index] ?? null
 }
 async function loadUpstreamUsage() {
-  if (upstreamUsageLoading.value) return
+  if (upstreamUsageLoading.value) {
+    upstreamUsagePendingReload = true
+    return
+  }
   upstreamUsageLoading.value = true
   upstreamUsageError.value = ''
   try {
-    const range = upstreamUsageRange.value
+    const range = buildUpstreamUsageRange()
     upstreamUsage.value = await getUpstreamUsage(range.start, range.end)
   } catch (error) {
     upstreamUsageError.value = errorText(error, '上游用量加载失败', 'Failed to load upstream usage')
   } finally {
     upstreamUsageLoading.value = false
+    if (upstreamUsagePendingReload && !disposed) {
+      upstreamUsagePendingReload = false
+      void loadUpstreamUsage()
+    }
   }
 }
 function quotaSummary(row: Row) {
@@ -481,14 +491,19 @@ function toggleDetails(id: string) {
   if (expanded.has(id)) expanded.delete(id)
   else expanded.add(id)
 }
+let unsubscribeRealtime: (() => void) | undefined
 onMounted(() => {
   void load()
   refreshTimer = setInterval(() => {
-    if (tab.value === 'all' && !busy.value) void load()
+    if (!document.hidden && tab.value === 'all' && !busy.value) void load()
   }, 60000)
+  unsubscribeRealtime = subscribeRealtime('keeper.accounts', () => {
+    if (!document.hidden && tab.value === 'all' && !busy.value && !hasDrafts.value) void load()
+  })
 })
 onBeforeUnmount(() => {
   disposed = true
+  unsubscribeRealtime?.()
   clearInterval(refreshTimer)
 })
 watch(tab, (value, previous) => { if (value === 'all' && previous !== 'all') void load() })
@@ -931,8 +946,10 @@ watch(tab, (value, previous) => { if (value === 'all' && previous !== 'all') voi
         }}
       </p>
     </template>
-    <UpstreamEditor v-else-if="tab === 'configuration'" embedded />
-    <Credentials v-else-if="tab === 'credentials'" embedded />
+    <KeepAlive v-else-if="tab === 'configuration' || tab === 'credentials'">
+      <UpstreamEditor v-if="tab === 'configuration'" key="configuration" embedded />
+      <Credentials v-else key="credentials" embedded />
+    </KeepAlive>
     <template v-else><CodexQuotaPolicyEditor :key="policyReset" :disabled="!canEdit('policy:global')" @dirty="policyDirty('policy:global', $event)" /><InspectionSettings /></template>
   </section>
 </template>

@@ -1,6 +1,7 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
-import { Eye, Pencil, Plus, RefreshCw, ShieldCheck, Trash2 } from '@lucide/vue'
+import { computed, defineAsyncComponent, onMounted, ref } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
+import { Eye, Network, Pencil, Plus, RefreshCw, ShieldCheck, Trash2, UserRound } from '@lucide/vue'
 import { toast } from 'vue-sonner'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
@@ -22,6 +23,7 @@ import { Skeleton } from '@/components/ui/skeleton'
 import { Spinner } from '@/components/ui/spinner'
 import { Switch } from '@/components/ui/switch'
 import { Table, TableBody, TableCell, TableEmpty, TableHead, TableHeader, TableRow } from '@/components/ui/table'
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { Textarea } from '@/components/ui/textarea'
 import {
   createAccessPolicy,
@@ -44,7 +46,23 @@ import { useConfirmDialog } from '@/shared/ui/confirm-dialog'
 import { formatDateTime } from '@/shared/utils/format'
 
 const { errorText, t } = useI18n()
+const route = useRoute()
+const router = useRouter()
 const confirm = useConfirmDialog()
+const UserTagsPanel = defineAsyncComponent(() => import('@/features/access/components/UserTagsPanel.vue'))
+const ResourceTagsPanel = defineAsyncComponent(() => import('@/features/access/components/ResourceTagsPanel.vue'))
+type AccessTab = 'policies' | 'user-tags' | 'resource-tags'
+const activeTab = computed<AccessTab>({
+  get() {
+    const raw = typeof route.query.tab === 'string' ? route.query.tab : ''
+    if (raw === 'user-tags' || raw === 'resource-tags') return raw
+    return 'policies'
+  },
+  set(value: AccessTab) {
+    void router.replace({ query: { ...route.query, tab: value === 'policies' ? undefined : value } })
+  },
+})
+const tagPanelReloadKey = ref(0)
 const policies = ref<AccessPolicy[]>([])
 const userTags = ref<AccessUserTag[]>([])
 const resourceTags = ref<AccessResourceTag[]>([])
@@ -278,165 +296,183 @@ onMounted(load)
       <AlertDescription>{{ sync.last_error }}</AlertDescription>
     </Alert>
 
-    <section v-if="previewItems.length" class="panel overflow-hidden">
-      <div class="flex items-center gap-2 border-b border-border px-4 py-3">
-        <h2 class="font-medium">{{ t('权限差异预览', 'Permission diff preview') }}</h2>
-        <Badge variant="secondary" class="ml-auto tabular-nums">{{ previewItems.length }}</Badge>
-      </div>
-      <div class="divide-y divide-border">
-        <div v-for="item in previewItems" :key="`${item.resource_type}:${item.resource_name}`" class="grid gap-2 px-4 py-3 text-sm md:grid-cols-[180px_1fr_1fr]">
-          <div class="font-medium">{{ item.resource_name }}</div>
-          <div class="text-emerald-600">{{ t('新增', 'Added') }} {{ item.added_refs.length }}</div>
-          <div class="text-destructive">{{ t('移除', 'Removed') }} {{ item.removed_refs.length }}<span v-if="item.denied_refs.length"> · {{ t('拒绝', 'Denied') }} {{ item.denied_refs.length }}</span></div>
-        </div>
-      </div>
-    </section>
+    <Tabs v-model="activeTab" class="gap-4">
+      <TabsList>
+        <TabsTrigger value="policies"><ShieldCheck data-icon="inline-start" />{{ t('授权策略', 'Policies') }}</TabsTrigger>
+        <TabsTrigger value="user-tags"><UserRound data-icon="inline-start" />{{ t('用户标签', 'User Tags') }}</TabsTrigger>
+        <TabsTrigger value="resource-tags"><Network data-icon="inline-start" />{{ t('资源标签', 'Resource Tags') }}</TabsTrigger>
+      </TabsList>
 
-    <section class="panel overflow-hidden">
-      <div class="flex flex-wrap items-center gap-2 border-b border-border px-4 py-3">
-        <InputGroup class="w-full sm:w-72">
-          <InputGroupAddon><ShieldCheck aria-hidden="true" /></InputGroupAddon>
-          <InputGroupInput v-model="search" :placeholder="t('搜索授权策略', 'Search authorization policies')" />
-        </InputGroup>
-        <Badge variant="secondary" class="ml-auto tabular-nums">{{ policies.length }}</Badge>
-      </div>
-      <Table class="min-w-[940px]">
-        <TableHeader>
-          <TableRow>
-            <TableHead class="w-[21%]">{{ t('策略', 'Policy') }}</TableHead>
-            <TableHead class="w-[8%]">{{ t('效果', 'Effect') }}</TableHead>
-            <TableHead class="w-[21%]">{{ t('用户标签', 'User tags') }}</TableHead>
-            <TableHead class="w-[21%]">{{ t('资源标签', 'Resource tags') }}</TableHead>
-            <TableHead class="w-[9%]">{{ t('状态', 'Status') }}</TableHead>
-            <TableHead class="w-[12%]">{{ t('更新时间', 'Updated') }}</TableHead>
-            <TableHead class="w-20"><span class="sr-only">{{ t('操作', 'Actions') }}</span></TableHead>
-          </TableRow>
-        </TableHeader>
-        <TableBody>
-          <template v-if="loading && !policies.length">
-            <TableRow v-for="rowIndex in 4" :key="rowIndex">
-              <TableCell v-for="columnIndex in 7" :key="columnIndex"><Skeleton class="h-4 w-full" /></TableCell>
-            </TableRow>
-          </template>
-          <TableEmpty v-else-if="!filteredPolicies.length" :colspan="7">
-            {{ search.trim() ? t('没有匹配的授权策略', 'No matching authorization policies') : t('暂无授权策略', 'No authorization policies yet') }}
-          </TableEmpty>
-          <TableRow v-for="policy in filteredPolicies" v-else :key="policy.id">
-            <TableCell>
-              <div class="flex min-w-0 flex-col gap-0.5">
-                <span class="truncate font-medium" :title="policy.name">{{ policy.name }}</span>
-                <span class="max-w-52 truncate text-xs text-muted-foreground" :title="policy.description">{{ policy.description || '—' }}</span>
-              </div>
-            </TableCell>
-            <TableCell>
-              <Badge :variant="policyEffect(policy) === 'deny' ? 'destructive' : 'secondary'">
-                {{ policyEffect(policy) === 'deny' ? t('拒绝', 'Deny') : t('允许', 'Allow') }}
-              </Badge>
-            </TableCell>
-            <TableCell><span class="block max-w-52 truncate text-muted-foreground" :title="tagNames(policy.user_tag_ids, userTagById)">{{ tagNames(policy.user_tag_ids, userTagById) }}</span></TableCell>
-            <TableCell><span class="block max-w-52 truncate text-muted-foreground" :title="tagNames(policy.resource_tag_ids, resourceTagById)">{{ tagNames(policy.resource_tag_ids, resourceTagById) }}</span></TableCell>
-            <TableCell>
-              <Switch
-                :model-value="policy.enabled"
-                :disabled="togglingId !== null"
-                :aria-busy="togglingId === policy.id"
-                :aria-label="t(`${policy.enabled ? '停用' : '启用'} ${policy.name}`, `${policy.enabled ? 'Disable' : 'Enable'} ${policy.name}`)"
-                @update:model-value="togglePolicy(policy, $event)"
-              />
-            </TableCell>
-            <TableCell><span class="text-xs text-muted-foreground">{{ formatDateTime(policy.updated_at) }}</span></TableCell>
-            <TableCell class="text-right">
-              <Button variant="ghost" size="icon-sm" :aria-label="t(`编辑 ${policy.name}`, `Edit ${policy.name}`)" @click="openEdit(policy)"><Pencil /></Button>
-              <Button variant="ghost" size="icon-sm" :aria-label="t(`删除 ${policy.name}`, `Delete ${policy.name}`)" @click="removePolicy(policy)"><Trash2 /></Button>
-            </TableCell>
-          </TableRow>
-        </TableBody>
-      </Table>
-    </section>
-
-    <Dialog v-model:open="editorOpen">
-      <DialogContent class="max-h-[calc(100svh-2rem)] overflow-y-auto sm:max-w-4xl">
-        <DialogHeader>
-          <DialogTitle>{{ editingId === null ? t('新建授权策略', 'New authorization policy') : t('编辑授权策略', 'Edit authorization policy') }}</DialogTitle>
-          <DialogDescription>{{ t('选择命中的用户标签与资源标签，并指定允许或拒绝访问。', 'Match user tags with resource tags and allow or deny access.') }}</DialogDescription>
-        </DialogHeader>
-        <form class="flex flex-col gap-4" @submit.prevent="savePolicy">
-          <FieldGroup>
-            <div class="grid gap-4 sm:grid-cols-2">
-              <Field>
-                <FieldLabel for="policy-name">{{ t('策略名称', 'Policy name') }}</FieldLabel>
-                <Input id="policy-name" v-model="formName" maxlength="100" :disabled="saving" autocomplete="off" />
-              </Field>
-              <Field>
-                <FieldLabel for="policy-effect">{{ t('效果', 'Effect') }}</FieldLabel>
-                <Select v-model="formEffect" :disabled="saving">
-                  <SelectTrigger id="policy-effect" class="w-full"><SelectValue /></SelectTrigger>
-                  <SelectContent>
-                    <SelectGroup>
-                      <SelectItem value="allow">{{ t('允许访问', 'Allow access') }}</SelectItem>
-                      <SelectItem value="deny">{{ t('拒绝访问', 'Deny access') }}</SelectItem>
-                    </SelectGroup>
-                  </SelectContent>
-                </Select>
-              </Field>
-            </div>
-            <Field>
-              <FieldLabel for="policy-description">{{ t('描述', 'Description') }}</FieldLabel>
-              <Textarea id="policy-description" v-model="formDescription" maxlength="500" :disabled="saving" rows="2" />
-            </Field>
-            <Field orientation="horizontal" class="rounded-lg border border-border px-3 py-2.5">
-              <FieldContent>
-                <FieldLabel for="policy-enabled">{{ t('启用策略', 'Enable policy') }}</FieldLabel>
-                <FieldDescription>{{ t('停用后保留配置，但不会参与资源授权判定。', 'Keep the configuration without applying it to access decisions.') }}</FieldDescription>
-              </FieldContent>
-              <Switch id="policy-enabled" v-model="formEnabled" :disabled="saving" />
-            </Field>
-          </FieldGroup>
-
-          <div class="grid gap-3 md:grid-cols-2">
-            <section class="flex min-w-0 flex-col overflow-hidden rounded-lg border border-border" data-access-panel="user-tags">
-              <div class="flex items-center gap-2 border-b border-border bg-muted/30 px-3 py-2.5">
-                <span class="text-sm font-medium">{{ t('用户标签', 'User tags') }}</span>
-                <Badge variant="secondary" class="ml-auto tabular-nums">{{ selectedUserTagIds.length }} / {{ userTags.length }}</Badge>
-              </div>
-              <div class="h-52 space-y-1 overflow-y-auto p-2">
-                <label v-for="tag in userTags" :key="tag.id" class="flex cursor-pointer items-start gap-2.5 rounded-md px-2 py-2 hover:bg-muted/60">
-                  <Checkbox class="mt-0.5" :model-value="selectedUserTagIds.includes(tag.id)" :disabled="saving" @update:model-value="toggleId(selectedUserTagIds, tag.id, $event)" />
-                  <span class="min-w-0 flex-1">
-                    <span class="block truncate text-sm font-medium">{{ tag.name }}</span>
-                    <span class="block truncate text-xs text-muted-foreground">{{ tag.description || '—' }}</span>
-                  </span>
-                </label>
-                <div v-if="!userTags.length" class="flex h-40 items-center justify-center px-3 text-center text-sm text-muted-foreground">{{ t('请先在「标签管理」中创建用户标签。', 'Create a user tag in Tag Management first.') }}</div>
-              </div>
-            </section>
-
-            <section class="flex min-w-0 flex-col overflow-hidden rounded-lg border border-border" data-access-panel="resource-tags">
-              <div class="flex items-center gap-2 border-b border-border bg-muted/30 px-3 py-2.5">
-                <span class="text-sm font-medium">{{ t('资源标签', 'Resource tags') }}</span>
-                <Badge variant="secondary" class="ml-auto tabular-nums">{{ selectedResourceTagIds.length }} / {{ resourceTags.length }}</Badge>
-              </div>
-              <div class="h-52 space-y-1 overflow-y-auto p-2">
-                <label v-for="tag in resourceTags" :key="tag.id" class="flex cursor-pointer items-start gap-2.5 rounded-md px-2 py-2 hover:bg-muted/60">
-                  <Checkbox class="mt-0.5" :model-value="selectedResourceTagIds.includes(tag.id)" :disabled="saving" @update:model-value="toggleId(selectedResourceTagIds, tag.id, $event)" />
-                  <span class="min-w-0 flex-1">
-                    <span class="block truncate text-sm font-medium">{{ tag.name }}</span>
-                    <span class="block truncate text-xs text-muted-foreground">{{ tag.description || '—' }}</span>
-                  </span>
-                </label>
-                <div v-if="!resourceTags.length" class="flex h-40 items-center justify-center px-3 text-center text-sm text-muted-foreground">{{ t('请先在「标签管理」中创建资源标签。', 'Create a resource tag in Tag Management first.') }}</div>
-              </div>
-            </section>
+      <TabsContent value="policies" class="flex flex-col gap-5">
+        <section v-if="previewItems.length" class="panel overflow-hidden">
+          <div class="flex items-center gap-2 border-b border-border px-4 py-3">
+            <h2 class="font-medium">{{ t('权限差异预览', 'Permission diff preview') }}</h2>
+            <Badge variant="secondary" class="ml-auto tabular-nums">{{ previewItems.length }}</Badge>
           </div>
+          <div class="divide-y divide-border">
+            <div v-for="item in previewItems" :key="`${item.resource_type}:${item.resource_name}`" class="grid gap-2 px-4 py-3 text-sm md:grid-cols-[180px_1fr_1fr]">
+              <div class="font-medium">{{ item.resource_name }}</div>
+              <div class="text-emerald-600">{{ t('新增', 'Added') }} {{ item.added_refs.length }}</div>
+              <div class="text-destructive">{{ t('移除', 'Removed') }} {{ item.removed_refs.length }}<span v-if="item.denied_refs.length"> · {{ t('拒绝', 'Denied') }} {{ item.denied_refs.length }}</span></div>
+            </div>
+          </div>
+        </section>
 
-          <DialogFooter>
-            <Button type="button" variant="outline" :disabled="saving" @click="editorOpen = false">{{ t('取消', 'Cancel') }}</Button>
-            <Button type="submit" :disabled="saving || !formName.trim() || !selectedUserTagIds.length || !selectedResourceTagIds.length">
-              <Spinner v-if="saving" data-icon="inline-start" />{{ editingId === null ? t('创建', 'Create') : t('保存', 'Save') }}
-            </Button>
-          </DialogFooter>
-        </form>
-      </DialogContent>
-    </Dialog>
+        <section class="panel overflow-hidden">
+          <div class="flex flex-wrap items-center gap-2 border-b border-border px-4 py-3">
+            <InputGroup class="w-full sm:w-72">
+              <InputGroupAddon><ShieldCheck aria-hidden="true" /></InputGroupAddon>
+              <InputGroupInput v-model="search" :placeholder="t('搜索授权策略', 'Search authorization policies')" />
+            </InputGroup>
+            <Badge variant="secondary" class="ml-auto tabular-nums">{{ policies.length }}</Badge>
+          </div>
+          <Table class="min-w-[940px]">
+            <TableHeader>
+              <TableRow>
+                <TableHead class="w-[21%]">{{ t('策略', 'Policy') }}</TableHead>
+                <TableHead class="w-[8%]">{{ t('效果', 'Effect') }}</TableHead>
+                <TableHead class="w-[21%]">{{ t('用户标签', 'User tags') }}</TableHead>
+                <TableHead class="w-[21%]">{{ t('资源标签', 'Resource tags') }}</TableHead>
+                <TableHead class="w-[9%]">{{ t('状态', 'Status') }}</TableHead>
+                <TableHead class="w-[12%]">{{ t('更新时间', 'Updated') }}</TableHead>
+                <TableHead class="w-20"><span class="sr-only">{{ t('操作', 'Actions') }}</span></TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              <template v-if="loading && !policies.length">
+                <TableRow v-for="rowIndex in 4" :key="rowIndex">
+                  <TableCell v-for="columnIndex in 7" :key="columnIndex"><Skeleton class="h-4 w-full" /></TableCell>
+                </TableRow>
+              </template>
+              <TableEmpty v-else-if="!filteredPolicies.length" :colspan="7">
+                {{ search.trim() ? t('没有匹配的授权策略', 'No matching authorization policies') : t('暂无授权策略', 'No authorization policies yet') }}
+              </TableEmpty>
+              <TableRow v-for="policy in filteredPolicies" v-else :key="policy.id">
+                <TableCell>
+                  <div class="flex min-w-0 flex-col gap-0.5">
+                    <span class="truncate font-medium" :title="policy.name">{{ policy.name }}</span>
+                    <span class="max-w-52 truncate text-xs text-muted-foreground" :title="policy.description">{{ policy.description || '—' }}</span>
+                  </div>
+                </TableCell>
+                <TableCell>
+                  <Badge :variant="policyEffect(policy) === 'deny' ? 'destructive' : 'secondary'">
+                    {{ policyEffect(policy) === 'deny' ? t('拒绝', 'Deny') : t('允许', 'Allow') }}
+                  </Badge>
+                </TableCell>
+                <TableCell><span class="block max-w-52 truncate text-muted-foreground" :title="tagNames(policy.user_tag_ids, userTagById)">{{ tagNames(policy.user_tag_ids, userTagById) }}</span></TableCell>
+                <TableCell><span class="block max-w-52 truncate text-muted-foreground" :title="tagNames(policy.resource_tag_ids, resourceTagById)">{{ tagNames(policy.resource_tag_ids, resourceTagById) }}</span></TableCell>
+                <TableCell>
+                  <Switch
+                    :model-value="policy.enabled"
+                    :disabled="togglingId !== null"
+                    :aria-busy="togglingId === policy.id"
+                    :aria-label="t(`${policy.enabled ? '停用' : '启用'} ${policy.name}`, `${policy.enabled ? 'Disable' : 'Enable'} ${policy.name}`)"
+                    @update:model-value="togglePolicy(policy, $event)"
+                  />
+                </TableCell>
+                <TableCell><span class="text-xs text-muted-foreground">{{ formatDateTime(policy.updated_at) }}</span></TableCell>
+                <TableCell class="text-right">
+                  <Button variant="ghost" size="icon-sm" :aria-label="t(`编辑 ${policy.name}`, `Edit ${policy.name}`)" @click="openEdit(policy)"><Pencil /></Button>
+                  <Button variant="ghost" size="icon-sm" :aria-label="t(`删除 ${policy.name}`, `Delete ${policy.name}`)" @click="removePolicy(policy)"><Trash2 /></Button>
+                </TableCell>
+              </TableRow>
+            </TableBody>
+          </Table>
+        </section>
+
+        <Dialog v-model:open="editorOpen">
+          <DialogContent class="max-h-[calc(100svh-2rem)] overflow-y-auto sm:max-w-4xl">
+            <DialogHeader>
+              <DialogTitle>{{ editingId === null ? t('新建授权策略', 'New authorization policy') : t('编辑授权策略', 'Edit authorization policy') }}</DialogTitle>
+              <DialogDescription>{{ t('选择命中的用户标签与资源标签，并指定允许或拒绝访问。', 'Match user tags with resource tags and allow or deny access.') }}</DialogDescription>
+            </DialogHeader>
+            <form class="flex flex-col gap-4" @submit.prevent="savePolicy">
+              <FieldGroup>
+                <div class="grid gap-4 sm:grid-cols-2">
+                  <Field>
+                    <FieldLabel for="policy-name">{{ t('策略名称', 'Policy name') }}</FieldLabel>
+                    <Input id="policy-name" v-model="formName" maxlength="100" :disabled="saving" autocomplete="off" />
+                  </Field>
+                  <Field>
+                    <FieldLabel for="policy-effect">{{ t('效果', 'Effect') }}</FieldLabel>
+                    <Select v-model="formEffect" :disabled="saving">
+                      <SelectTrigger id="policy-effect" class="w-full"><SelectValue /></SelectTrigger>
+                      <SelectContent>
+                        <SelectGroup>
+                          <SelectItem value="allow">{{ t('允许访问', 'Allow access') }}</SelectItem>
+                          <SelectItem value="deny">{{ t('拒绝访问', 'Deny access') }}</SelectItem>
+                        </SelectGroup>
+                      </SelectContent>
+                    </Select>
+                  </Field>
+                </div>
+                <Field>
+                  <FieldLabel for="policy-description">{{ t('描述', 'Description') }}</FieldLabel>
+                  <Textarea id="policy-description" v-model="formDescription" maxlength="500" :disabled="saving" rows="2" />
+                </Field>
+                <Field orientation="horizontal" class="rounded-lg border border-border px-3 py-2.5">
+                  <FieldContent>
+                    <FieldLabel for="policy-enabled">{{ t('启用策略', 'Enable policy') }}</FieldLabel>
+                    <FieldDescription>{{ t('停用后保留配置，但不会参与资源授权判定。', 'Keep the configuration without applying it to access decisions.') }}</FieldDescription>
+                  </FieldContent>
+                  <Switch id="policy-enabled" v-model="formEnabled" :disabled="saving" />
+                </Field>
+              </FieldGroup>
+
+              <div class="grid gap-3 md:grid-cols-2">
+                <section class="flex min-w-0 flex-col overflow-hidden rounded-lg border border-border" data-access-panel="user-tags">
+                  <div class="flex items-center gap-2 border-b border-border bg-muted/30 px-3 py-2.5">
+                    <span class="text-sm font-medium">{{ t('用户标签', 'User tags') }}</span>
+                    <Badge variant="secondary" class="ml-auto tabular-nums">{{ selectedUserTagIds.length }} / {{ userTags.length }}</Badge>
+                  </div>
+                  <div class="h-52 space-y-1 overflow-y-auto p-2">
+                    <label v-for="tag in userTags" :key="tag.id" class="flex cursor-pointer items-start gap-2.5 rounded-md px-2 py-2 hover:bg-muted/60">
+                      <Checkbox class="mt-0.5" :model-value="selectedUserTagIds.includes(tag.id)" :disabled="saving" @update:model-value="toggleId(selectedUserTagIds, tag.id, $event)" />
+                      <span class="min-w-0 flex-1">
+                        <span class="block truncate text-sm font-medium">{{ tag.name }}</span>
+                        <span class="block truncate text-xs text-muted-foreground">{{ tag.description || '—' }}</span>
+                      </span>
+                    </label>
+                    <div v-if="!userTags.length" class="flex h-40 items-center justify-center px-3 text-center text-sm text-muted-foreground">{{ t('请先在「标签管理」中创建用户标签。', 'Create a user tag in Tag Management first.') }}</div>
+                  </div>
+                </section>
+
+                <section class="flex min-w-0 flex-col overflow-hidden rounded-lg border border-border" data-access-panel="resource-tags">
+                  <div class="flex items-center gap-2 border-b border-border bg-muted/30 px-3 py-2.5">
+                    <span class="text-sm font-medium">{{ t('资源标签', 'Resource tags') }}</span>
+                    <Badge variant="secondary" class="ml-auto tabular-nums">{{ selectedResourceTagIds.length }} / {{ resourceTags.length }}</Badge>
+                  </div>
+                  <div class="h-52 space-y-1 overflow-y-auto p-2">
+                    <label v-for="tag in resourceTags" :key="tag.id" class="flex cursor-pointer items-start gap-2.5 rounded-md px-2 py-2 hover:bg-muted/60">
+                      <Checkbox class="mt-0.5" :model-value="selectedResourceTagIds.includes(tag.id)" :disabled="saving" @update:model-value="toggleId(selectedResourceTagIds, tag.id, $event)" />
+                      <span class="min-w-0 flex-1">
+                        <span class="block truncate text-sm font-medium">{{ tag.name }}</span>
+                        <span class="block truncate text-xs text-muted-foreground">{{ tag.description || '—' }}</span>
+                      </span>
+                    </label>
+                    <div v-if="!resourceTags.length" class="flex h-40 items-center justify-center px-3 text-center text-sm text-muted-foreground">{{ t('请先在「标签管理」中创建资源标签。', 'Create a resource tag in Tag Management first.') }}</div>
+                  </div>
+                </section>
+              </div>
+
+              <DialogFooter>
+                <Button type="button" variant="outline" :disabled="saving" @click="editorOpen = false">{{ t('取消', 'Cancel') }}</Button>
+                <Button type="submit" :disabled="saving || !formName.trim() || !selectedUserTagIds.length || !selectedResourceTagIds.length">
+                  <Spinner v-if="saving" data-icon="inline-start" />{{ editingId === null ? t('创建', 'Create') : t('保存', 'Save') }}
+                </Button>
+              </DialogFooter>
+            </form>
+          </DialogContent>
+        </Dialog>
+      </TabsContent>
+
+      <TabsContent value="user-tags">
+        <UserTagsPanel :key="`user-tags-${tagPanelReloadKey}`" />
+      </TabsContent>
+
+      <TabsContent value="resource-tags">
+        <ResourceTagsPanel :key="`resource-tags-${tagPanelReloadKey}`" />
+      </TabsContent>
+    </Tabs>
   </section>
 </template>

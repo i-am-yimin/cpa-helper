@@ -521,13 +521,19 @@ function resetForm() {
 async function refresh() {
   isLoading.value = true
   try {
-    const [nextPrices, nextCatalog] = await Promise.all([listModelPrices(), listModelPriceCatalog()])
-    prices.value = nextPrices
-    catalog.value = nextCatalog
+    const [pricesResult, catalogResult] = await Promise.allSettled([listModelPrices(), listModelPriceCatalog()])
+    if (pricesResult.status === 'fulfilled') {
+      prices.value = pricesResult.value
+    } else {
+      message.error(errorText(pricesResult.reason, '加载模型价格失败', 'Failed to load model prices'))
+    }
+    if (catalogResult.status === 'fulfilled') {
+      catalog.value = catalogResult.value
+    } else if (pricesResult.status === 'fulfilled') {
+      message.error(errorText(catalogResult.reason, '加载模型目录失败，仍可查看和编辑已有价格', 'Failed to load model catalog; configured prices remain editable'))
+    }
     const lastPage = Math.max(1, Math.ceil(filteredPrices.value.length / pageSize.value))
     page.value = Math.min(page.value, lastPage)
-  } catch (error) {
-    message.error(errorText(error, '加载模型价格失败', 'Failed to load model prices'))
   } finally {
     isLoading.value = false
   }
