@@ -442,7 +442,7 @@ onBeforeUnmount(() => {
             <Field orientation="horizontal" class="switch-setting">
               <FieldContent>
                 <FieldTitle>{{ t('只检查不修改', 'Check Only') }}</FieldTitle>
-                <FieldDescription>{{ t('开启后只模拟处理，不会禁用凭证或调整优先级。', 'When enabled, processing is simulated and credentials are not disabled or reprioritized.') }}</FieldDescription>
+                <FieldDescription>{{ t('手动和定时模型巡检仍会消耗额度，只记录结果。暂停自动续期、自动调权和外部告警。', 'Manual and scheduled model checks still use quota and record results. Automatic renewal, priority changes and external alerts are paused.') }}</FieldDescription>
               </FieldContent>
               <Switch v-model="form.dry_run" />
             </Field>

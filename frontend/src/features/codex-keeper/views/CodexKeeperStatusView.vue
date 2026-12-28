@@ -2,7 +2,7 @@
 import CodexReauthorize from '../components/CodexReauthorize.vue'
 import CodexAlerts from '../components/CodexAlerts.vue'
 import CodexQuality from '../components/CodexQuality.vue'
-import { healthSummary, healthLabel, type HealthSummary } from '../api/health'
+import { healthSummary, healthLabel, qualityNext, type HealthSummary } from '../api/health'
 import { disabledLabel } from '@/features/codex-keeper/credentialStatus'
 import KeeperWindowStatus from '@/features/codex-keeper/components/KeeperWindowStatus.vue'
 import type { KeeperWindowUsageStatus } from '@/shared/types/api'
@@ -1357,6 +1357,14 @@ function inspectAlert(name: string, auth: boolean) {
   else qualityName.value = name
 }
 
+function qualityBadge(row: CodexKeeperAccount) {
+  const h = health.value?.accounts?.[row.name]
+  const status = h?.policy.enabled && row.disabled && !h.state.auth
+    ? t('巡检暂停', 'Paused')
+    : healthLabel(h, t)
+  return status || t('巡检未开启', 'Checks off')
+}
+
 async function loadAccounts() {
   void loadHealth(true)
   isLoading.value = true
@@ -2689,12 +2697,12 @@ onBeforeUnmount(() => {
   <section class="page account-status-page">
     <template v-if="canManageAccounts">
       <CodexReauthorize v-if="reauthorize" :account="reauthorize" @close="reauthorize = undefined" @changed="loadAccounts" />
-      <CodexQuality v-if="qualityName" :name="qualityName" :dry-run="health?.dry_run ?? true" @close="qualityName = ''" @changed="loadAccounts" />
+      <CodexQuality v-if="qualityName" :name="qualityName" :dry-run="health?.dry_run ?? true" @close="qualityName = ''" @changed="loadAccounts" @refresh="loadHealth(true)" />
       <CodexAlerts v-if="alertsOpen" @close="alertsOpen = false" @inspect="inspectAlert" @changed="loadHealth(true)" />
     </template>
     <div v-if="canManageAccounts && health && (health.dry_run || !health.collector)" class="text-xs text-muted-foreground" role="status">
       {{ health.dry_run
-        ? t('只检查不修改模式下，自动续期、模型调用与外部告警已暂停。', 'Dry run pauses automatic renewal, model calls and external alerts.')
+        ? t('只检查不修改模式下，模型巡检会消耗额度并记录结果。自动续期、自动调权和外部告警已暂停。', 'Check only still uses model quota and records results. Automatic renewal, priority changes and external alerts are paused.')
         : t('用量采集已关闭。401 自动复核仅覆盖巡检发现的异常。', 'Usage collection is off. Automatic 401 checks cover inspections only.') }}
     </div>
     <div class="page-toolbar account-page-header">
@@ -2756,7 +2764,7 @@ onBeforeUnmount(() => {
       <Card size="sm" class="account-metric-card inspection-status-card">
         <CardHeader class="account-metric-header">
           <div class="min-w-0">
-            <CardDescription>{{ t('Codex 巡检', 'Codex Inspection') }}</CardDescription>
+            <CardDescription>{{ t('凭证巡检', 'Credential checks') }}</CardDescription>
             <CardTitle class="inspection-status-value" :title="keeperStatusDetailText">
               <Badge class="inspection-status-tag" :variant="keeperStateType">
                 {{ keeperStatusDetailText }}
@@ -3029,13 +3037,17 @@ onBeforeUnmount(() => {
                       <span class="account-table-name">{{ row.name }}</span>
                       <span class="account-table-meta">
                         <button
-                          v-if="canManageAccounts && isCodexCredential(row) && healthLabel(health?.accounts?.[row.name], t)"
+                          v-if="canManageAccounts && isCodexCredential(row) && isCredentialMutable(row) && health?.accounts"
                           type="button"
                           class="account-table-chip cursor-pointer hover:underline"
+                          :title="health.accounts[row.name]?.next_due ? t('下次模型巡检（北京时间）', 'Next model check (UTC+8)') + ' ' + formatDateTime(health.accounts[row.name]?.next_due) : undefined"
                           :class="health?.accounts?.[row.name]?.state.saved ? 'is-warning' : 'is-type'"
                           @click.stop="inspectAlert(row.name, health?.accounts?.[row.name]?.state.auth === 'required')"
                         >
-                          {{ healthLabel(health?.accounts?.[row.name], t) }}
+                          {{ qualityBadge(row) }}
+                          <span v-if="health?.accounts?.[row.name]?.next_due" class="ml-1 font-medium">
+                            · {{ qualityNext(health.accounts[row.name], t, relativeTimeNow) }}
+                          </span>
                         </button>
                         <span v-for="tag in accountStatusTags(row)" :key="tag.label" class="account-table-chip" :class="tag.tone">
                           {{ tag.label }}
@@ -3225,7 +3237,7 @@ onBeforeUnmount(() => {
             <div v-if="isCodexCredential(selectedAccount)" class="detail-row"><dt>{{ t('类型默认优先级', 'Type Default Priority') }}</dt><dd>{{ defaultPriority(selectedAccount) ?? '-' }}</dd></div>
             <div v-if="isCodexCredential(selectedAccount)" class="detail-row"><dt>{{ t('状态码', 'Status Code') }}</dt><dd>{{ selectedAccount.last_status_code ?? '-' }}</dd></div>
             <div v-if="isCodexCredential(selectedAccount)" class="detail-row"><dt>{{ t('最近健康', 'Last Healthy') }}</dt><dd>{{ formatDateTime(selectedAccount.last_healthy_at) }}</dd></div>
-            <div class="detail-row"><dt>{{ isCodexCredential(selectedAccount) ? t('最近巡检', 'Last Inspection') : t('最近刷新', 'Last Refresh') }}</dt><dd>{{ formatDateTime(credentialActivityAt(selectedAccount)) }}</dd></div>
+            <div class="detail-row"><dt>{{ isCodexCredential(selectedAccount) ? t('最近凭证巡检', 'Last credential check') : t('最近刷新', 'Last Refresh') }}</dt><dd>{{ formatDateTime(credentialActivityAt(selectedAccount)) }}</dd></div>
             <div class="detail-row"><dt>{{ t('最近操作', 'Latest Action') }}</dt><dd>{{ latestActionText(selectedAccount) }}</dd></div>
           </dl>
           <section v-if="selectedAccount && canManageAccounts" class="detail-section">

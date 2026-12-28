@@ -31,6 +31,9 @@ type qualitySample struct {
 	Passed     []bool  `json:"passed,omitempty"`
 }
 type qualityReport struct {
+	Source   string            `json:"source,omitempty"`
+	RunID    string            `json:"run_id,omitempty"`
+	Status   string            `json:"status,omitempty"`
 	Model    string            `json:"model"`
 	Started  int64             `json:"started"`
 	Finished int64             `json:"finished"`
@@ -328,6 +331,7 @@ func qualityText(data []byte) (string, int, string) {
 }
 
 type qualityProbe struct {
+	job    *qualityJob
 	app    *App
 	cfg    AppConfig
 	h      *codexHealth
@@ -341,8 +345,11 @@ func (q *qualityProbe) ask(ctx context.Context, prompt string) (string, string) 
 		return "", "invalid_prompt"
 	}
 	cfg, err := a.loadConfig(ctx)
-	if err != nil || cfg.CodexKeeper.DryRun || healthInstance(cfg) != healthInstance(q.cfg) {
+	if err != nil || healthInstance(cfg) != healthInstance(q.cfg) {
 		return "", "stopped"
+	}
+	if q.job != nil && cfg.CodexKeeper.DryRun {
+		q.job.observe = true
 	}
 	if _, waiting := a.health.sessions.Load(h.Name); waiting {
 		return "", "stopped"
@@ -355,7 +362,14 @@ func (q *qualityProbe) ask(ctx context.Context, prompt string) (string, string) 
 		return "", "unavailable"
 	}
 	current, err := a.storedHealth(ctx, h.Name)
-	if err != nil || current == nil || current.Scope != h.Scope || current.Policy.Version != h.Policy.Version || !current.Policy.Enabled || current.State.Auth != "" {
+	manual := q.job != nil && q.job.run.Source == "manual"
+	if err != nil || (!manual && (current == nil || current.Scope != h.Scope || current.Policy.Version != h.Policy.Version || !current.Policy.Enabled)) {
+		return "", "stopped"
+	}
+	if current == nil || current.Scope != h.Scope {
+		current = h
+	}
+	if reason, e := a.qualityGuard(ctx, current, item); e != nil || reason != "" {
 		return "", "stopped"
 	}
 	req, err := json.Marshal(map[string]any{"model": q.report.Model, "store": false, "stream": true, "instructions": "Follow the requested output format exactly.", "input": []any{map[string]any{"role": "user", "content": []any{map[string]string{"type": "input_text", "text": prompt}}}}})
@@ -385,8 +399,10 @@ func (q *qualityProbe) ask(ctx context.Context, prompt string) (string, string) 
 	}
 	text, tokens, reason := qualityText(data)
 	q.report.Tokens += tokens
-	if reason == "http_401" {
-		_ = a.enqueueHealthRenewal(ctx, cfg, h.Name, healthIndex(item), healthDigest(h.Scope, q.report.Model, strconv.FormatInt(q.cycle, 10)), time.Now())
+	if reason == "http_401" && (q.job == nil || !q.job.observe) {
+		if fresh, e := a.loadConfig(ctx); e == nil && healthInstance(fresh) == healthInstance(cfg) {
+			_ = a.enqueueHealthRenewal(ctx, fresh, h.Name, healthIndex(item), healthDigest(h.Scope, q.report.Model, strconv.FormatInt(q.cycle, 10)), time.Now())
+		}
 	}
 	return text, reason
 }

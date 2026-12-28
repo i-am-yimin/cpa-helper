@@ -13,10 +13,8 @@ import (
 	"golang.org/x/sync/errgroup"
 )
 
-func (a *App) startHealth(parent context.Context) {
-	ctx, cancel := context.WithCancel(parent)
-	a.health.cancel = cancel
-	loop := func(delay time.Duration, fn func(context.Context, AppConfig) error) {
+func (a *App) startHealth(ctx context.Context) {
+	loop := func(delay time.Duration, allowDryRun bool, fn func(context.Context, AppConfig) error) {
 		a.health.wg.Add(1)
 		go func() {
 			defer a.health.wg.Done()
@@ -37,7 +35,7 @@ func (a *App) startHealth(parent context.Context) {
 						return true
 					})
 				}
-				if err == nil && !cfg.CodexKeeper.DryRun {
+				if err == nil && (allowDryRun || !cfg.CodexKeeper.DryRun) {
 					err = fn(ctx, cfg)
 				}
 				if err != nil && ctx.Err() == nil {
@@ -46,10 +44,10 @@ func (a *App) startHealth(parent context.Context) {
 			}
 		}()
 	}
-	loop(3*time.Second, a.renewHealth)
-	loop(10*time.Second, a.qualityTick)
-	loop(5*time.Second, a.deliverHealth)
-	loop(time.Minute, a.repairHealth)
+	loop(3*time.Second, false, a.renewHealth)
+	loop(10*time.Second, true, a.qualityTick)
+	loop(5*time.Second, false, a.deliverHealth)
+	loop(time.Minute, false, a.repairHealth)
 }
 func (a *App) enqueueHealthRenewal(ctx context.Context, cfg AppConfig, name, idx, key string, at time.Time) error {
 	if cfg.CodexKeeper.DryRun || idx == "" && name == "" {
@@ -179,69 +177,86 @@ func (a *App) qualityTick(ctx context.Context, cfg AppConfig) error {
 	}
 	return group.Wait()
 }
-func (a *App) claimQuality(ctx context.Context, cfg AppConfig, name string) (*codexHealth, int64, error) {
+func (a *App) qualityCycle(ctx context.Context, cfg AppConfig, name string) error {
 	unlock := a.lockCodexAuth(name)
-	defer unlock()
 	h, err := a.storedHealth(ctx, name)
 	now := time.Now().UnixMilli()
-	if err != nil || h == nil || !h.Policy.Enabled || h.Next <= 0 || h.Next > now || cfg.CodexKeeper.DryRun {
-		return nil, 0, err
-	}
-	if err = h.Policy.validate(); err != nil {
-		return nil, 0, err
-	}
-	cycle := h.Next
-	next := now + int64(h.Policy.Minutes)*60000
-	result, err := a.db.ExecContext(ctx, "UPDATE codex_health SET next_due=? WHERE auth_name=? AND scope=? AND next_due=?", next, name, h.Scope, cycle)
-	if err != nil {
-		return nil, 0, err
-	}
-	if n, _ := result.RowsAffected(); n != 1 {
-		return nil, 0, nil
-	}
-	h.Next = next
-	if _, waiting := a.health.sessions.Load(name); waiting || h.State.Auth != "" || h.Pending != 0 {
-		return nil, 0, nil
-	}
-	p, err := a.getCodexQuotaPolicy(ctx, name)
-	if err != nil || p.Paused || p.ManualDisabled || p.CredentialBlocked {
-		return nil, 0, err
-	}
-	if cd, err := a.getKeeperCooldown(ctx, name); err != nil || cd != nil {
-		return nil, 0, err
-	}
-	item, err := a.liveHealthTarget(ctx, cfg, name, h.Scope)
-	if err != nil {
-		return nil, 0, a.serviceNotice(ctx, h.Scope, "target", "无法唯一定位 Codex 凭证，已跳过检测")
-	}
-	if healthLoginRequired(item) {
-		return nil, 0, a.requireLogin(ctx, cfg, h)
-	}
-	if keeperBool(item["disabled"]) {
-		return nil, 0, nil
-	}
-	return h, cycle, nil
-}
-func (a *App) qualityCycle(ctx context.Context, cfg AppConfig, name string) error {
-	h, cycle, err := a.claimQuality(ctx, cfg, name)
-	if err != nil || h == nil {
+	if err != nil || h == nil || !h.Policy.Enabled || h.Next <= 0 || h.Next > now {
+		unlock()
 		return err
 	}
-	var failures error
-	available, e := a.listKeeperRemoteAuthFileModels(ctx, cfg, name)
-	if e != nil {
+	if err = h.Policy.validate(); err != nil {
+		unlock()
+		return err
+	}
+	j := &qualityJob{h: h, cycle: h.Next, observe: cfg.CodexKeeper.DryRun, run: qualityRun{
+		ID: healthDigest(h.Scope, "scheduled", strconv.FormatInt(h.Next, 10)), Source: "scheduled", Started: now, Status: "running"}}
+	ok, err := a.reserveQuality(ctx, j)
+	unlock()
+	if err != nil || !ok {
+		return err
+	}
+	return a.executeQuality(ctx, cfg, j)
+}
+
+// Recheck after remote I/O. A skipped diagnostic must not enqueue a delayed
+// notification or trigger a credential change.
+func (a *App) skipQuality(ctx context.Context, cfg AppConfig, j *qualityJob, reason string) error {
+	j.run.Status, j.run.Reason = "skipped", reason
+	if j.observe || (reason != "target" && reason != "models" && reason != "authorization") {
+		return nil
+	}
+	unlock := a.lockCodexAuth(j.h.Name)
+	defer unlock()
+	current, err := a.loadConfig(ctx)
+	if err != nil || current.CodexKeeper.DryRun || healthInstance(current) != healthInstance(cfg) {
+		return err
+	}
+	h, err := a.storedHealth(ctx, j.h.Name)
+	if err != nil || h == nil || h.Scope != j.h.Scope || h.Policy.Version != j.h.Policy.Version {
+		return err
+	}
+	switch reason {
+	case "authorization":
+		if h.State.Auth == "" {
+			return a.requireLogin(ctx, current, h)
+		}
+	case "target":
+		return a.serviceNotice(ctx, h.Scope, "target", "无法唯一定位 Codex 凭证，已跳过检测")
+	case "models":
 		return a.serviceNotice(ctx, h.Scope, "models", "无法核对当前凭证的模型列表，已跳过检测")
 	}
-	models := map[string]bool{}
-	for _, item := range available {
-		models[keeperString(item["id"])] = true
+	return nil
+}
+
+func (a *App) executeQuality(ctx context.Context, cfg AppConfig, j *qualityJob) (runErr error) {
+	defer func() { runErr = a.finishQuality(ctx, j, runErr) }()
+	h, cycle := j.h, j.cycle
+	if j.run.Source == "scheduled" {
+		item, err := a.liveHealthTarget(ctx, cfg, h.Name, h.Scope)
+		if err != nil {
+			return a.skipQuality(ctx, cfg, j, "target")
+		}
+		reason, err := a.qualityGuard(ctx, h, item)
+		if err != nil {
+			return err
+		}
+		if reason != "" {
+			return a.skipQuality(ctx, cfg, j, reason)
+		}
+		j.models, err = a.availableQualityModels(ctx, cfg, h.Name)
+		if err != nil {
+			return a.skipQuality(ctx, cfg, j, "models")
+		}
 	}
+	var failures error
+	models := j.models
 	for _, m := range h.Policy.Models {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
 		report := &qualityReport{Model: m, Version: h.Policy.Version, Started: time.Now().UnixMilli(), Outcome: map[string]string{}, Samples: []qualitySample{}}
-		q := &qualityProbe{app: a, h: h, cfg: cfg, cycle: cycle, report: report}
+		q := &qualityProbe{app: a, h: h, cfg: cfg, cycle: cycle, report: report, job: j}
 		r, e := a.db.ExecContext(ctx, `INSERT INTO codex_checks(scope,model,cycle,started_at) VALUES(?,?,?,?) ON CONFLICT DO NOTHING`, h.Scope, m, cycle, report.Started)
 		if e != nil {
 			return e
@@ -267,12 +282,15 @@ func (a *App) qualityCycle(ctx context.Context, cfg AppConfig, name string) erro
 			if len(report.Samples) > 0 {
 				switch report.Samples[len(report.Samples)-1].Reason {
 				case "http_401", "management_401", "stopped", "unavailable":
+					j.run.Status = "failed"
+					j.run.Reason = report.Samples[len(report.Samples)-1].Reason
 					report.Finished = time.Now().UnixMilli()
 					return errors.Join(failures, q.persist(ctx))
 				}
 			}
 		}
 		report.Finished = time.Now().UnixMilli()
+		j.run.include(report)
 		if e = q.persist(ctx); e != nil {
 			return e
 		}
@@ -323,6 +341,9 @@ func (q *qualityProbe) inspect(ctx context.Context, kind string) error {
 	return q.record(ctx, key, prior, outcome, rounds)
 }
 func (q *qualityProbe) record(ctx context.Context, key string, prior healthIncident, outcome string, rounds []qualitySample) error {
+	if q.job != nil && q.job.observe {
+		return nil
+	}
 	a := q.app
 	unlock := a.lockCodexAuth(q.h.Name)
 	defer unlock()
@@ -331,6 +352,9 @@ func (q *qualityProbe) record(ctx context.Context, key string, prior healthIncid
 		return err
 	}
 	cfg, err := a.loadConfig(ctx)
+	if cfg.CodexKeeper.DryRun && q.job != nil {
+		q.job.observe = true
+	}
 	if err != nil || cfg.CodexKeeper.DryRun || healthInstance(cfg) != healthInstance(q.cfg) {
 		return err
 	}
@@ -357,46 +381,43 @@ func (q *qualityProbe) record(ctx context.Context, key string, prior healthIncid
 	}
 	return a.saveHealth(ctx, h, events...)
 }
-func (a *App) qualityHistory(w http.ResponseWriter, r *http.Request, name string) error {
+func (a *App) qualityHistory(w http.ResponseWriter, r *http.Request, scope string) error {
 	ctx := r.Context()
-	h, err := a.storedHealth(ctx, name)
+	list := []qualityReport{}
+	query := `SELECT c.model,c.started_at,c.finished_at,c.calls,c.report,COALESCE(j.source,'scheduled'),COALESCE(j.id,''),COALESCE(j.status,'completed')
+ FROM codex_checks c LEFT JOIN codex_quality_runs j ON j.scope=c.scope AND j.cycle=c.cycle WHERE c.scope=?`
+	args := []any{scope}
+	if model := r.URL.Query().Get("model"); model != "" {
+		query += " AND model=?"
+		args = append(args, model)
+	}
+	if cursor, err := strconv.ParseInt(r.URL.Query().Get("before"), 10, 64); err == nil {
+		query += " AND c.started_at<?"
+		args = append(args, cursor)
+	}
+	rows, err := a.db.QueryContext(ctx, query+" ORDER BY c.started_at DESC,c.model LIMIT 50", args...)
 	if err != nil {
 		return err
 	}
-	list := []qualityReport{}
-	if h != nil {
-		query := "SELECT model,started_at,finished_at,calls,report FROM codex_checks WHERE scope=?"
-		args := []any{h.Scope}
-		if model := r.URL.Query().Get("model"); model != "" {
-			query += " AND model=?"
-			args = append(args, model)
-		}
-		if cursor, err := strconv.ParseInt(r.URL.Query().Get("before"), 10, 64); err == nil {
-			query += " AND started_at<?"
-			args = append(args, cursor)
-		}
-		rows, err := a.db.QueryContext(ctx, query+" ORDER BY started_at DESC LIMIT 50", args...)
-		if err != nil {
+	defer rows.Close()
+	for rows.Next() {
+		var entry qualityReport
+		var data, model string
+		var start, end int64
+		var calls int
+		var source, id, status string
+		if err = rows.Scan(&model, &start, &end, &calls, &data, &source, &id, &status); err != nil {
 			return err
 		}
-		defer rows.Close()
-		for rows.Next() {
-			var entry qualityReport
-			var data, model string
-			var start, end int64
-			var calls int
-			if err = rows.Scan(&model, &start, &end, &calls, &data); err != nil {
-				return err
-			}
-			if err = json.Unmarshal([]byte(data), &entry); err != nil {
-				return err
-			}
-			entry.Started, entry.Finished, entry.Calls, entry.Model = start, end, calls, model
-			list = append(list, entry)
-		}
-		if err := rows.Err(); err != nil {
+		if err = json.Unmarshal([]byte(data), &entry); err != nil {
 			return err
 		}
+		entry.Started, entry.Finished, entry.Calls, entry.Model = start, end, calls, model
+		entry.Source, entry.RunID, entry.Status = source, id, status
+		list = append(list, entry)
+	}
+	if err := rows.Err(); err != nil {
+		return err
 	}
 	writeJSON(w, 200, map[string]any{"runs": list})
 	return nil

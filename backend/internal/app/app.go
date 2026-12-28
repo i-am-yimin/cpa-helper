@@ -187,6 +187,13 @@ func NewWithOptions(ctx context.Context, options NewOptions) (*App, error) {
 		log.Printf("load exchange rate: %v", err)
 	}
 	if options.StartBackground {
+		if err := app.prepareQuality(ctx, time.Now()); err != nil {
+			db.Close()
+			return nil, fmt.Errorf("初始化模型巡检: %w", err)
+		}
+	}
+	app.health.ctx, app.health.cancel = context.WithCancel(ctx)
+	if options.StartBackground {
 		app.startBackground(ctx)
 		if options.RequireReady {
 			app.startPricingCalendarSync()
@@ -206,7 +213,7 @@ func (a *App) startBackground(ctx context.Context) {
 	a.keeper.LoadPersistedState(ctx)
 	a.keeper.StartAutoIfConfigured()
 	a.startKeeperCreditWatch(ctx)
-	a.startHealth(ctx)
+	a.startHealth(a.health.ctx)
 	a.startResourceRollups(ctx)
 	a.usageMaintenance.Start()
 	a.startQuotaMaintenance(ctx)
@@ -216,7 +223,9 @@ func (a *App) startBackground(ctx context.Context) {
 
 func (a *App) Close() {
 	if a.health.cancel != nil {
+		a.health.mu.Lock()
 		a.health.cancel()
+		a.health.mu.Unlock()
 		a.health.wg.Wait()
 	}
 	if a.creditWatchCancel != nil {

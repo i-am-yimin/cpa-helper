@@ -316,20 +316,8 @@ func (a *App) healthAPI(w http.ResponseWriter, r *http.Request, user *AuthUser, 
 		if err := a.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM keeper_alerts a JOIN keeper_deliveries d ON d.alert_id=a.id WHERE a.ack_at=0 AND a.resolved_at=0 AND d.channel='inbox'`).Scan(&unread); err != nil {
 			return err
 		}
-		rows, err := a.db.QueryContext(ctx, "SELECT "+healthCols+" FROM codex_health")
+		items, err := a.qualityAccounts(ctx)
 		if err != nil {
-			return err
-		}
-		defer rows.Close()
-		items := map[string]*codexHealth{}
-		for rows.Next() {
-			h, err := scanHealth(rows)
-			if err != nil {
-				return err
-			}
-			items[h.Name] = h
-		}
-		if err = rows.Err(); err != nil {
 			return err
 		}
 		writeJSON(w, 200, map[string]any{"accounts": items, "unread": unread, "dry_run": cfg.CodexKeeper.DryRun, "collector": cfg.Collector.Enabled, "defaults": defaultQualityPolicy()})
@@ -345,12 +333,6 @@ func (a *App) healthAPI(w http.ResponseWriter, r *http.Request, user *AuthUser, 
 	if len(parts) != 3 {
 		return notFoundError("未找到操作")
 	}
-	if parts[2] == "quality-runs" {
-		if err := requireMethod(r, "GET"); err != nil {
-			return err
-		}
-		return a.qualityHistory(w, r, name)
-	}
 	unlock := a.lockCodexAuth(name)
 	defer unlock()
 	item, err := a.liveHealthTarget(ctx, cfg, name, "")
@@ -361,7 +343,24 @@ func (a *App) healthAPI(w http.ResponseWriter, r *http.Request, user *AuthUser, 
 	if err != nil {
 		return err
 	}
+	if parts[2] == "quality-runs" {
+		switch r.Method {
+		case http.MethodPost:
+			return a.runManualQuality(w, r, cfg, h, item)
+		case http.MethodGet:
+			return a.qualityHistory(w, r, h.Scope)
+		default:
+			return methodNotAllowed()
+		}
+	}
 	if r.Method == "GET" {
+		h.Blocked, err = a.qualityGuard(ctx, h, item)
+		if err != nil {
+			return err
+		}
+		if err = a.attachQualityRuns(ctx, map[string]*codexHealth{name: h}, h.Scope); err != nil {
+			return err
+		}
 		writeJSON(w, 200, h)
 		return nil
 	}
@@ -382,13 +381,9 @@ func (a *App) healthAPI(w http.ResponseWriter, r *http.Request, user *AuthUser, 
 		if keeperBool(item["use_siwc"]) {
 			return validationError("此授权模式不支持定向巡检")
 		}
-		models, e := a.listKeeperRemoteAuthFileModels(ctx, cfg, name)
+		available, e := a.availableQualityModels(ctx, cfg, name)
 		if e != nil {
 			return e
-		}
-		available := map[string]bool{}
-		for _, m := range models {
-			available[keeperString(m["id"])] = true
 		}
 		for _, m := range p.Models {
 			if !available[m] {

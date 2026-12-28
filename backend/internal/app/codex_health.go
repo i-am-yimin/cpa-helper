@@ -18,6 +18,8 @@ import (
 )
 
 type healthRuntime struct {
+	ctx            context.Context
+	mu             sync.Mutex
 	cancel         context.CancelFunc
 	wg             sync.WaitGroup
 	sessions       sync.Map
@@ -81,12 +83,15 @@ type guardState struct {
 	Incidents      map[string]healthIncident `json:"incidents"`
 }
 type codexHealth struct {
-	Name    string        `json:"name"`
-	Scope   string        `json:"scope"`
-	Policy  qualityPolicy `json:"policy"`
-	State   guardState    `json:"state"`
-	Next    int64         `json:"next_due"`
-	Pending int64         `json:"pending"`
+	Name      string        `json:"name"`
+	Scope     string        `json:"scope"`
+	Policy    qualityPolicy `json:"policy"`
+	State     guardState    `json:"state"`
+	Next      int64         `json:"next_due"`
+	Pending   int64         `json:"pending"`
+	Latest    *qualityRun   `json:"latest_run,omitempty"`
+	LastCheck *qualityRun   `json:"last_check,omitempty"`
+	Blocked   string        `json:"blocked,omitempty"`
 }
 
 func healthDigest(s ...string) string {
@@ -182,10 +187,10 @@ type healthScanner interface{ Scan(...any) error }
 
 const healthCols = "auth_name,scope,settings,state_json,next_due,pending"
 
-func scanHealth(row healthScanner) (*codexHealth, error) {
+func scanHealth(row healthScanner, extra ...any) (*codexHealth, error) {
 	var h codexHealth
 	var p, s string
-	if err := row.Scan(&h.Name, &h.Scope, &p, &s, &h.Next, &h.Pending); err != nil {
+	if err := row.Scan(append([]any{&h.Name, &h.Scope, &p, &s, &h.Next, &h.Pending}, extra...)...); err != nil {
 		return nil, err
 	}
 	if err := json.Unmarshal([]byte(p), &h.Policy); err != nil {

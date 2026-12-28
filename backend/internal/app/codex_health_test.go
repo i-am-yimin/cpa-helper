@@ -23,6 +23,9 @@ type healthCore struct {
 	sync.Mutex
 	item                                                      map[string]any
 	status, refreshes, probes, callbacks                      int
+	probeStatus, mutations                                    int
+	expectLimit                                               bool
+	beforeProbe                                               func()
 	wrongTarget, loginRequired, management401, refusePriority bool
 }
 
@@ -44,6 +47,13 @@ func healthFixture(t *testing.T) (*App, AppConfig, *healthCore) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		m.Lock()
 		defer m.Unlock()
+		if r.URL.Path == "/v8/management/requests/api-call" && m.beforeProbe != nil {
+			wait := m.beforeProbe
+			m.beforeProbe = nil
+			m.Unlock()
+			wait()
+			m.Lock()
+		}
 		var body map[string]any
 		if r.ContentLength > 0 {
 			_ = json.NewDecoder(r.Body).Decode(&body)
@@ -84,11 +94,16 @@ func healthFixture(t *testing.T) (*App, AppConfig, *healthCore) {
 				t.Error("unattributed probe")
 			}
 			m.probes++
-			if m.probes == 6 && keeperEffectivePriority(keeperIntPtr(m.item["priority"])) != -2 {
+			if m.expectLimit && m.probes == 6 && keeperEffectivePriority(keeperIntPtr(m.item["priority"])) != -2 {
 				t.Error("first finding did not limit priority before retesting")
+			}
+			if m.probeStatus != 0 {
+				send(map[string]any{"status_code": m.probeStatus})
+				return
 			}
 			send(map[string]any{"status_code": 200, "body": map[string]any{"status": "completed", "output": []any{map[string]any{"content": []any{map[string]any{"type": "output_text", "text": "incorrect"}}}}, "usage": map[string]any{"total_tokens": 9}}})
 		case "/v0/management/auth-files/status", "/v0/management/auth-files/fields":
+			m.mutations++
 			if r.Method != "PATCH" || body["name"] != healthName {
 				t.Error("unexpected mutation")
 			}
@@ -250,11 +265,7 @@ func TestHealthQualityCycleAndBudget(t *testing.T) {
 	if e = a.saveHealth(ctx, h); e != nil {
 		t.Fatal(e)
 	}
-	dry := cfg
-	dry.CodexKeeper.DryRun = true
-	if e = a.qualityTick(ctx, dry); e != nil {
-		t.Fatal(e)
-	}
+	m.update(func(m *healthCore) { m.expectLimit = true })
 	if e = a.qualityTick(ctx, cfg); e != nil {
 		t.Fatal(e)
 	}
@@ -491,7 +502,10 @@ func TestHealthPriorityAndTargets(t *testing.T) {
 }
 
 func TestPostgresHealth(t *testing.T) {
-	for name, fn := range map[string]func(*testing.T){"cycle": TestHealthQualityCycleAndBudget, "alerts": TestHealthAlertIsolationAndAccess, "queue": TestHealthUsageDedupeAndRepair} {
+	for name, fn := range map[string]func(*testing.T){
+		"cycle": TestHealthQualityCycleAndBudget, "alerts": TestHealthAlertIsolationAndAccess, "queue": TestHealthUsageDedupeAndRepair,
+		"schedule": TestHealthQualitySchedule, "guards": TestHealthManualGuards,
+	} {
 		t.Run(name, func(t *testing.T) { t.Setenv("CPA_HELPER_DATABASE_URL", isolatedPostgres(t)); fn(t) })
 	}
 }
