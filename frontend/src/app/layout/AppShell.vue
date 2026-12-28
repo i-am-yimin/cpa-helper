@@ -46,7 +46,9 @@ import {
   Moon,
   Network,
   ReceiptText,
+  Search,
   Settings,
+  Store,
   Sun,
   UserRound,
   Users,
@@ -57,11 +59,14 @@ import { usageFilterNavigationQuery } from '@/features/usage/utils/filterNavigat
 import { useCurrentUser } from '@/features/auth/state/currentUser'
 import { brandName, brandSubtitle } from '@/app/state/branding'
 import { isUnauthorizedApiError } from '@/shared/api/apiClient'
+import { retainRealtimeStream, useRealtimeState } from '@/shared/api/realtime'
 import { useExchangeRateSync } from '@/shared/composables/useExchangeRate'
 import { useThemePreference } from '@/shared/composables/useThemePreference'
 import { useI18n } from '@/shared/i18n'
 import { logoUrl } from '@/shared/utils/assets'
+import CommandPalette, { type CommandItem } from './CommandPalette.vue'
 import CurrencyToggle from './CurrencyToggle.vue'
+import MobileLiquidTabBar, { type MobileTabItem } from './MobileLiquidTabBar.vue'
 import RouteContentSkeleton from './RouteContentSkeleton.vue'
 
 const route = useRoute()
@@ -93,7 +98,9 @@ function updateNavigationSelection() {
 }
 
 const isRouteTransitioning = ref(false)
+const commandPaletteOpen = ref(false)
 const { currentUser, setCurrentUser } = useCurrentUser()
+const { connected: realtimeConnected } = useRealtimeState()
 useExchangeRateSync(() => currentUser.value?.id)
 const hasLoadedUser = ref(currentUser.value !== null)
 const { isDark, preference, setThemePreference } = useThemePreference()
@@ -101,8 +108,10 @@ const { language, t, toggleLanguage } = useI18n()
 const isMobileViewport = useMediaQuery('(max-width: 768px)')
 let navigationFeedbackTimer: number | undefined
 let routeTransitionReleaseTimer: number | undefined
+let releaseRealtime: (() => void) | undefined
 
 onBeforeUnmount(() => {
+  releaseRealtime?.()
   navigationObserver?.disconnect()
   if (navigationFrame !== undefined) window.cancelAnimationFrame(navigationFrame)
   if (navigationFeedbackTimer !== undefined) {
@@ -126,7 +135,11 @@ async function refreshCurrentUser() {
 }
 
 onMounted(() => {
-  void refreshCurrentUser()
+  // Avoid redundant /api/auth/me waterfall when router.beforeEach already hydrated currentUser.
+  if (!currentUser.value) {
+    void refreshCurrentUser()
+  }
+  releaseRealtime = retainRealtimeStream()
 })
 
 function handleAccountUpdated(event: Event) {
@@ -156,6 +169,7 @@ const adminMenuItems = computed<NavigationItem[]>(() => [
   { label: t('请求明细', 'Request Records'), key: '/admin/records', icon: List },
   { label: t('用户管理', 'Users'), key: '/admin/users', icon: Users },
   { label: t('模型价格', 'Model Prices'), key: '/admin/pricing', icon: DollarSign },
+  { label: t('卡网收录', 'Card Shops'), key: '/admin/card-shops', icon: Store },
   { label: t('上游与凭证', 'Upstreams & credentials'), key: '/admin/upstreams', icon: Network },
   { label: t('代理管理', 'Proxy management'), key: '/admin/proxies', icon: Network },
   { label: t('资源分组', 'Resource groups'), key: '/admin/groups', icon: Users },
@@ -311,6 +325,42 @@ const themeIcon = computed(() => {
 const languageLabel = computed(() => (language.value === 'zh' ? 'EN' : 'CN'))
 const languageAriaLabel = computed(() => t('切换语言', 'Switch language'))
 const themeAriaLabel = computed(() => t('切换主题', 'Switch theme'))
+
+const commandItems = computed<CommandItem[]>(() => [
+  ...(isAdmin.value
+    ? adminMenuItems.value.map((item) => ({
+        ...item,
+        group: t('管理中心', 'Admin Center'),
+      }))
+    : []),
+  ...accountMenuItems.value.map((item) => ({
+    ...item,
+    group: t('我的账户', 'My Account'),
+  })),
+  { key: '/account/profile', label: t('个人资料', 'Profile'), group: t('我的账户', 'My Account'), icon: UserRound },
+])
+
+const mobileTabItems = computed<MobileTabItem[]>(() => {
+  if (isAdmin.value) {
+    return [
+      { key: '/admin/usage', label: t('用量', 'Usage'), icon: BarChart3 },
+      { key: '/admin/upstreams', label: t('上游', 'Upstreams'), icon: Network },
+      { key: '/admin/users', label: t('用户', 'Users'), icon: Users },
+      { key: '/admin/settings', label: t('设置', 'Settings'), icon: Settings },
+    ]
+  }
+  return [
+    { key: '/account/usage', label: t('用量', 'Usage'), icon: BarChart3 },
+    { key: '/account/records', label: t('明细', 'Records'), icon: List },
+    { key: '/account/keys', label: t('密钥', 'Keys'), icon: KeyRound },
+    { key: '/account/quota', label: t('配额', 'Quota'), icon: DollarSign },
+  ]
+})
+
+function openMobileDrawer() {
+  const trigger = document.querySelector<HTMLButtonElement>('.navigation-trigger')
+  trigger?.click()
+}
 </script>
 
 <template>
@@ -431,6 +481,25 @@ const themeAriaLabel = computed(() => t('切换主题', 'Switch theme'))
           </div>
         </div>
         <div class="header-actions">
+          <button
+            type="button"
+            class="command-trigger-pill"
+            :aria-label="t('打开快捷导航 (Ctrl+K)', 'Open quick navigation (Ctrl+K)')"
+            @click="commandPaletteOpen = true"
+          >
+            <Search class="size-3.5" />
+            <span class="command-trigger-text">{{ t('跳转…', 'Jump…') }}</span>
+            <kbd class="command-trigger-kbd">⌘K</kbd>
+          </button>
+          <span
+            class="realtime-pill"
+            :class="{ 'is-live': realtimeConnected }"
+            :title="realtimeConnected ? t('实时推送已连接', 'Live SSE stream connected') : t('实时推送重连中', 'Reconnecting live stream')"
+            role="status"
+            :aria-label="realtimeConnected ? t('实时推送已连接', 'Live SSE stream connected') : t('实时推送未连接', 'Live stream disconnected')"
+          >
+            <span class="realtime-dot" aria-hidden="true" />
+          </span>
           <CurrencyToggle />
           <Button variant="ghost" size="icon" :aria-label="languageAriaLabel" @click="toggleLanguage">
             <Languages />
@@ -468,6 +537,19 @@ const themeAriaLabel = computed(() => t('切换主题', 'Switch theme'))
           </RouterView>
         </div>
       </main>
+      <MobileLiquidTabBar
+        :items="mobileTabItems"
+        :active-key="selectedKey"
+        @select="handleMenuUpdate"
+        @open-more="openMobileDrawer"
+      />
+      <CommandPalette
+        v-model:open="commandPaletteOpen"
+        :items="commandItems"
+        @select="handleMenuUpdate"
+        @toggle-theme="cycleTheme"
+        @toggle-language="toggleLanguage"
+      />
     </SidebarInset>
   </SidebarProvider>
 </template>
@@ -484,7 +566,7 @@ const themeAriaLabel = computed(() => t('切换主题', 'Switch theme'))
   background: var(--cpa-nav-glass);
   -webkit-backdrop-filter: var(--cpa-glass-chrome-filter);
   backdrop-filter: var(--cpa-glass-chrome-filter);
-  box-shadow: inset -1px 0 0 var(--cpa-glass-left), 8px 0 32px -24px rgb(29 58 102 / 28%);
+  box-shadow: var(--lg-chrome-shadow);
 }
 :deep([data-slot="sidebar-container"]) { border-color: var(--sidebar-border); }
 .sidebar-brand-header { padding: 24px 18px 20px; }
@@ -518,7 +600,14 @@ const themeAriaLabel = computed(() => t('切换主题', 'Switch theme'))
 :global([data-collapsible="icon"] .sidebar-brand-button .brand-copy) { display: none; }
 :global([data-collapsible="icon"] .sidebar-user-footer) { padding-inline: 8px; }
 .app-main { position: relative; display: flex; flex-direction: column; height: 100vh; height: 100dvh; min-height: 0; min-width: 0; overflow: hidden; border: 0; background: transparent; }
-.app-header { position: absolute; top: 0; left: 0; right: 0; z-index: 20; display: grid; grid-template-columns: auto 1px minmax(0, 1fr) auto; flex: 0 0 64px; align-items: center; gap: 16px; height: 64px; padding: 0 32px; border-bottom: 1px solid var(--cpa-glass-border); background: var(--cpa-header-glass); -webkit-backdrop-filter: var(--cpa-glass-chrome-filter); backdrop-filter: var(--cpa-glass-chrome-filter); box-shadow: inset 0 1px 0 var(--cpa-glass-top), 0 1px 0 var(--cpa-glass-edge), 0 8px 24px -20px rgb(29 58 102 / 24%); }
+.app-header { position: absolute; top: 0; left: 0; right: 0; z-index: 20; display: grid; grid-template-columns: auto 1px minmax(0, 1fr) auto; flex: 0 0 64px; align-items: center; gap: 16px; height: 64px; padding: 0 32px; border-bottom: 1px solid var(--cpa-glass-border); background: var(--cpa-header-glass); -webkit-backdrop-filter: var(--cpa-glass-chrome-filter); backdrop-filter: var(--cpa-glass-chrome-filter); box-shadow: inset 0 1px 0 var(--cpa-glass-top), 0 1px 0 var(--cpa-glass-edge), var(--cpa-shadow-soft); }
+.command-trigger-pill { display: inline-flex; align-items: center; gap: 7px; height: 34px; padding: 0 10px 0 12px; border: 1px solid var(--cpa-glass-border); border-radius: 9999px; background: var(--cpa-glass-control); box-shadow: var(--cpa-glass-control-shadow); color: var(--muted-foreground); font-size: 12px; font-weight: 550; transition: background-color 140ms ease, color 140ms ease, transform 140ms var(--cpa-ease-spring); }
+.command-trigger-pill:hover { background: var(--cpa-glass-active); color: var(--foreground); }
+.command-trigger-pill:active { transform: scale(0.97); }
+.command-trigger-kbd { padding: 1px 6px; border-radius: 9999px; background: var(--cpa-glass-slot); font-family: var(--font-mono); font-size: 10px; line-height: 1.5; }
+.realtime-pill { display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px; border-radius: 9999px; background: var(--cpa-glass-slot); }
+.realtime-dot { width: 8px; height: 8px; border-radius: 9999px; background: var(--muted-foreground); transition: background-color 220ms ease, box-shadow 220ms ease; }
+.realtime-pill.is-live .realtime-dot { background: var(--cpa-success); box-shadow: 0 0 0 3px color-mix(in srgb, var(--cpa-success) 24%, transparent); }
 .navigation-trigger { width: 36px; height: 36px; margin-left: -8px; color: var(--muted-foreground); border-radius: 10px; }
 .header-divider { align-self: center; width: 1px; height: 16px; background: var(--input); }
 .desktop-location { min-width: 0; overflow: hidden; color: var(--muted-foreground); font-size: 13px; font-weight: 550; text-overflow: ellipsis; white-space: nowrap; }
@@ -549,10 +638,10 @@ const themeAriaLabel = computed(() => t('切换主题', 'Switch theme'))
 @media (max-width: 768px) {
   .app-header { grid-template-columns: 40px minmax(0, 1fr) auto; gap: 8px; flex-basis: 64px; padding: 0 14px; }
   .navigation-trigger { margin-left: -4px; width: 40px; height: 44px; }
-  .header-divider, .desktop-location { display: none; }
+  .header-divider, .desktop-location, .command-trigger-pill, .realtime-pill { display: none; }
   .mobile-brand { display: flex; }
   .header-actions { gap: 0; }
-  .content-scroll { padding: 84px 16px 24px; scroll-padding-top: 84px; }
+  .content-scroll { padding: 80px 16px calc(92px + env(safe-area-inset-bottom)); scroll-padding-top: 80px; }
   .sidebar-brand-header { padding-top: max(24px, env(safe-area-inset-top)); }
 }
 @media (prefers-reduced-motion: reduce) {

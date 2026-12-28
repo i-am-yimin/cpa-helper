@@ -2,6 +2,7 @@
 import type { DateRange } from 'reka-ui'
 import { CalendarDate } from '@internationalized/date'
 import { CalendarDays, ChevronDown } from '@lucide/vue'
+import { useMediaQuery } from '@vueuse/core'
 import { computed, ref, shallowRef, useId, watch } from 'vue'
 
 import { Button } from '@/components/ui/button'
@@ -28,6 +29,8 @@ const props = withDefaults(defineProps<{
   disabled: false,
   size: 'default',
 })
+
+const isCompactViewport = useMediaQuery('(max-width: 640px)')
 
 const emit = defineEmits<{
   (event: 'update:modelValue', value: [number, number] | null): void
@@ -187,7 +190,7 @@ function cancel() {
       >
         <RangeCalendar
           :model-value="calendarRange"
-          :number-of-months="2"
+          :number-of-months="isCompactViewport ? 1 : 2"
           :week-starts-on="1"
           :locale="locale"
           initial-focus
