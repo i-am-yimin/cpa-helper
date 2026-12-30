@@ -71,9 +71,9 @@ func usageBusinessSignals(scope string, u businessUsage) []businessSignal {
 func (a *App) businessUsageSignals(ctx context.Context, now time.Time) ([]businessSignal, error) {
 	var u businessUsage
 	err := a.db.QueryRowContext(ctx, `SELECT COUNT(*),
- COALESCE(SUM(CASE WHEN failed THEN 1 ELSE 0 END),0),
- COALESCE(SUM(CASE WHEN NOT failed AND ttft_ms IS NOT NULL AND ttft_ms>0 THEN 1 ELSE 0 END),0),
- COALESCE(SUM(CASE WHEN NOT failed AND ttft_ms>=10000 THEN 1 ELSE 0 END),0)
+ COALESCE(SUM(CASE WHEN failed <> 0 THEN 1 ELSE 0 END),0),
+ COALESCE(SUM(CASE WHEN failed = 0 AND ttft_ms IS NOT NULL AND ttft_ms>0 THEN 1 ELSE 0 END),0),
+ COALESCE(SUM(CASE WHEN failed = 0 AND ttft_ms>=10000 THEN 1 ELSE 0 END),0)
  FROM usage_records WHERE timestamp>=? AND timestamp<?`, dbTime(now.Add(-15*time.Minute)), dbTime(now)).Scan(&u.total, &u.failed, &u.measured, &u.slow)
 	if err != nil {
 		return nil, err
@@ -83,9 +83,9 @@ func (a *App) businessUsageSignals(ctx context.Context, now time.Time) ([]busine
 	// Suppress new provider-level faults while the corresponding gateway rule is
 	// already active; preserve known recoveries for previously opened incidents.
 	rows, err := a.db.QueryContext(ctx, `SELECT COALESCE(provider,''), COUNT(*),
- COALESCE(SUM(CASE WHEN failed THEN 1 ELSE 0 END),0),
- COALESCE(SUM(CASE WHEN NOT failed AND ttft_ms IS NOT NULL AND ttft_ms>0 THEN 1 ELSE 0 END),0),
- COALESCE(SUM(CASE WHEN NOT failed AND ttft_ms>=10000 THEN 1 ELSE 0 END),0)
+ COALESCE(SUM(CASE WHEN failed <> 0 THEN 1 ELSE 0 END),0),
+ COALESCE(SUM(CASE WHEN failed = 0 AND ttft_ms IS NOT NULL AND ttft_ms>0 THEN 1 ELSE 0 END),0),
+ COALESCE(SUM(CASE WHEN failed = 0 AND ttft_ms>=10000 THEN 1 ELSE 0 END),0)
  FROM usage_records WHERE timestamp>=? AND timestamp<? GROUP BY COALESCE(provider,'') ORDER BY COUNT(*) DESC LIMIT 50`, dbTime(now.Add(-15*time.Minute)), dbTime(now))
 	if err != nil {
 		return nil, err
