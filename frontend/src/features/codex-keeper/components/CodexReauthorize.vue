@@ -713,9 +713,22 @@ async function submit() {
       </div>
 
       <template v-if="session">
-        <Button as-child>
-          <a :href="session.url" target="_blank" rel="noreferrer noopener"><ExternalLink />{{ t('打开官方授权页', 'Open official sign-in') }}</a>
-        </Button>
+        <div class="flex gap-2">
+          <Button as-child class="flex-1">
+            <a :href="session.url" target="_blank" rel="noreferrer noopener"><ExternalLink />{{ t('打开官方授权页', 'Open official sign-in') }}</a>
+          </Button>
+          <Button variant="outline" type="button" @click="copyText(session.url, t('授权链接', 'sign-in link'))">
+            <Copy data-icon="inline-start" />{{ t('复制链接', 'Copy link') }}
+          </Button>
+        </div>
+        <div class="text-xs text-muted-foreground">
+          {{
+            t(
+              '如需无痕登录，可右键「打开官方授权页」选择无痕窗口打开，或点击「复制链接」后粘贴到无痕窗口。',
+              'For incognito sign-in, right-click the button above or copy the link into an incognito window.',
+            )
+          }}
+        </div>
         <div role="status" class="text-sm text-muted-foreground">
           {{
             verifying

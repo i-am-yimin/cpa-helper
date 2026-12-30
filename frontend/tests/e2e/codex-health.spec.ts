@@ -127,6 +127,7 @@ test('Codex in-place login, per-model policy, and alert acknowledgement', async 
     'href',
     'https://auth.openai.com/mock',
   )
+  await expect(button('复制链接')).toBeVisible()
   expect(login).toBeTruthy()
   await page.keyboard.press('Escape')
   await expect.poll(() => cancelled).toBeTruthy()
