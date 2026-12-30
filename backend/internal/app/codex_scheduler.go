@@ -384,18 +384,39 @@ func (q *qualityProbe) record(ctx context.Context, key string, prior healthIncid
 func (a *App) qualityHistory(w http.ResponseWriter, r *http.Request, scope string) error {
 	ctx := r.Context()
 	list := []qualityReport{}
-	query := `SELECT c.model,c.started_at,c.finished_at,c.calls,c.report,COALESCE(j.source,'scheduled'),COALESCE(j.id,''),COALESCE(j.status,'completed')
- FROM codex_checks c LEFT JOIN codex_quality_runs j ON j.scope=c.scope AND j.cycle=c.cycle WHERE c.scope=?`
-	args := []any{scope}
+	query := `SELECT model, started_at, finished_at, calls, report, source, run_id, status, run_reason
+ FROM (
+   SELECT c.model AS model, c.started_at AS started_at, c.finished_at AS finished_at, c.calls AS calls, c.report AS report,
+          COALESCE(j.source, 'scheduled') AS source, COALESCE(j.id, '') AS run_id, COALESCE(j.status, 'completed') AS status,
+          COALESCE(j.reason, '') AS run_reason
+   FROM codex_checks c
+   LEFT JOIN codex_quality_runs j ON j.scope = c.scope AND j.cycle = c.cycle
+   WHERE c.scope = ?
+   UNION ALL
+   SELECT '' AS model, j.started_at AS started_at, j.finished_at AS finished_at, j.calls AS calls, '{}' AS report,
+          j.source AS source, j.id AS run_id, j.status AS status, COALESCE(j.reason, '') AS run_reason
+   FROM codex_quality_runs j
+   WHERE j.scope = ? AND j.status <> 'running'
+     AND NOT EXISTS (SELECT 1 FROM codex_checks c WHERE c.scope = j.scope AND c.cycle = j.cycle)
+ ) h
+ WHERE 1 = 1`
+	args := []any{scope, scope}
 	if model := r.URL.Query().Get("model"); model != "" {
-		query += " AND c.model=?"
+		query += " AND h.model = ?"
 		args = append(args, model)
 	}
 	if cursor, err := strconv.ParseInt(r.URL.Query().Get("before"), 10, 64); err == nil {
-		query += " AND c.started_at<?"
-		args = append(args, cursor)
+		if r.URL.Query().Has("before_model") {
+			beforeModel := r.URL.Query().Get("before_model")
+			query += " AND (h.started_at < ? OR (h.started_at = ? AND h.model > ?))"
+			args = append(args, cursor, cursor, beforeModel)
+		} else {
+			query += " AND h.started_at < ?"
+			args = append(args, cursor)
+		}
 	}
-	rows, err := a.db.QueryContext(ctx, query+" ORDER BY c.started_at DESC,c.model LIMIT 50", args...)
+	const pageSize = 100
+	rows, err := a.db.QueryContext(ctx, query+" ORDER BY h.started_at DESC, h.model LIMIT 101", args...)
 	if err != nil {
 		return err
 	}
@@ -405,12 +426,21 @@ func (a *App) qualityHistory(w http.ResponseWriter, r *http.Request, scope strin
 		var data, model string
 		var start, end int64
 		var calls int
-		var source, id, status string
-		if err = rows.Scan(&model, &start, &end, &calls, &data, &source, &id, &status); err != nil {
+		var source, id, status, runReason string
+		if err = rows.Scan(&model, &start, &end, &calls, &data, &source, &id, &status, &runReason); err != nil {
 			return err
 		}
 		if err = json.Unmarshal([]byte(data), &entry); err != nil {
 			return err
+		}
+		if entry.Outcome == nil {
+			entry.Outcome = map[string]string{}
+		}
+		if entry.Samples == nil {
+			entry.Samples = []qualitySample{}
+		}
+		if entry.Reason == "" && runReason != "" {
+			entry.Reason = runReason
 		}
 		entry.Started, entry.Finished, entry.Calls, entry.Model = start, end, calls, model
 		entry.Source, entry.RunID, entry.Status = source, id, status
@@ -419,6 +449,10 @@ func (a *App) qualityHistory(w http.ResponseWriter, r *http.Request, scope strin
 	if err := rows.Err(); err != nil {
 		return err
 	}
-	writeJSON(w, 200, map[string]any{"runs": list})
+	hasMore := len(list) > pageSize
+	if hasMore {
+		list = list[:pageSize]
+	}
+	writeJSON(w, 200, map[string]any{"runs": list, "has_more": hasMore})
 	return nil
 }

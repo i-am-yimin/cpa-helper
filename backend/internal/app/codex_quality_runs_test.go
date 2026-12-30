@@ -226,6 +226,56 @@ func TestHealthQualitySchedule(t *testing.T) {
 	if err != nil || items[healthName].LastCheck == nil || items[healthName].LastCheck.Status != "degraded" || items[healthName].Latest.Reason != "disabled" {
 		t.Fatal(items, err)
 	}
+
+	// Verify qualityHistory returns both actual codex_checks rows AND cycle-level skipped runs,
+	// and supports model filtering + composite (before, before_model) cursor pagination without dropping ties.
+	api := a.Routes()
+	admin := requestJSONForPricingTest(t, api, "POST", "/api/auth/setup", map[string]any{"username": "admin", "password": "test-password", "nickname": "Admin"}, nil, nil)
+	var allHist struct {
+		Runs    []qualityReport `json:"runs"`
+		HasMore bool            `json:"has_more"`
+	}
+	requestJSONForPricingTest(t, api, "GET", qualityPath+"runs", nil, admin, &allHist)
+	var foundSkipped, foundTestModel bool
+	for _, r := range allHist.Runs {
+		if r.Status == "skipped" && r.Model == "" && r.Reason == "disabled" {
+			foundSkipped = true
+		}
+		if r.Model == "test-model" {
+			foundTestModel = true
+		}
+	}
+	if !foundSkipped || !foundTestModel || allHist.HasMore {
+		t.Fatalf("history missing skipped or model row: skipped=%v model=%v hasMore=%v runs=%+v", foundSkipped, foundTestModel, allHist.HasMore, allHist.Runs)
+	}
+
+	var modelHist struct {
+		Runs []qualityReport `json:"runs"`
+	}
+	requestJSONForPricingTest(t, api, "GET", qualityPath+"runs?model=test-model", nil, admin, &modelHist)
+	if len(modelHist.Runs) != 1 || modelHist.Runs[0].Model != "test-model" {
+		t.Fatalf("model-filtered history mismatch: %+v", modelHist.Runs)
+	}
+
+	// Insert two same-millisecond rows and confirm (before, before_model) keeps the second row.
+	const tieTS = 555555
+	if _, err = a.db.ExecContext(ctx, `INSERT INTO codex_checks(scope,model,cycle,started_at,finished_at,calls,report)
+ VALUES(?,'alpha-model',100,?,?,1,'{}'),(?,'zeta-model',100,?,?,1,'{}')`, h.Scope, tieTS, tieTS+10, h.Scope, tieTS, tieTS+10); err != nil {
+		t.Fatal(err)
+	}
+	var tiePage struct {
+		Runs []qualityReport `json:"runs"`
+	}
+	requestJSONForPricingTest(t, api, "GET", qualityPath+"runs?before=555555&before_model=alpha-model", nil, admin, &tiePage)
+	var foundZeta bool
+	for _, r := range tiePage.Runs {
+		if r.Model == "zeta-model" && r.Started == tieTS {
+			foundZeta = true
+		}
+	}
+	if !foundZeta {
+		t.Fatalf("composite cursor dropped same-millisecond row zeta-model: %+v", tiePage.Runs)
+	}
 }
 
 func TestHealthManualGuards(t *testing.T) {

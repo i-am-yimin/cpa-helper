@@ -1,7 +1,7 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { toast } from 'vue-sonner'
-import { Activity, Play, RefreshCw } from '@lucide/vue'
+import { Activity, ChevronRight, Play, RefreshCw } from '@lucide/vue'
 import {
   Dialog,
   DialogContent,
@@ -10,6 +10,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog'
+import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Switch } from '@/components/ui/switch'
@@ -42,6 +43,7 @@ const modelError = ref('')
 const busy = ref(false)
 const history = ref(false)
 const runs = ref<QualityRun[]>([])
+const knownHistoryModels = ref<string[]>([])
 const modelFilter = ref('')
 const dateFilter = ref('')
 const resultFilter = ref('')
@@ -66,8 +68,13 @@ const results = computed(() =>
     (r) =>
       (!modelFilter.value || r.model === modelFilter.value) &&
       (!dateFilter.value || stamp(r.started).slice(0, 10) === dateFilter.value) &&
-      (!resultFilter.value || Object.values(r.outcome || {}).includes(resultFilter.value)),
+      (!resultFilter.value ||
+        Object.values(r.outcome || {}).includes(resultFilter.value) ||
+        r.status === resultFilter.value),
   ),
+)
+const historyModelOptions = computed(() =>
+  [...new Set([...models.value, ...knownHistoryModels.value, ...runs.value.map((r) => r.model).filter(Boolean)])],
 )
 const estimate = computed(() => {
   const p = policy.value
@@ -124,6 +131,83 @@ function label(key: string) {
 }
 function blockReason(key: string) {
   return key === 'unsupported' ? t('此授权方式不支持巡检', 'Unsupported sign-in method') : label(key)
+}
+function formatDuration(started: number, finished: number): string {
+  if (!finished || finished <= started) return '—'
+  const ms = finished - started
+  if (ms < 10000) return `${(ms / 1000).toFixed(1)}s`
+  const totalSec = Math.round(ms / 1000)
+  if (totalSec < 60) return `${totalSec}s`
+  const m = Math.floor(totalSec / 60)
+  const s = totalSec % 60
+  return t(`${m}分${s}秒`, `${m}m ${s}s`)
+}
+function formatReference(ref: string | undefined): string {
+  if (!ref) return '—'
+  if (/^\d{4}-\d{2}-\d{2}T/.test(ref)) return stamp(ref)
+  return ref
+}
+function toneClass(status: string): string {
+  switch (status) {
+    case 'healthy':
+    case 'ok':
+    case 'completed':
+      return 'border-emerald-500/25 bg-emerald-500/12 text-emerald-700 dark:text-emerald-300'
+    case 'degraded':
+    case 'bad':
+    case 'failed':
+      return 'border-rose-500/25 bg-rose-500/12 text-rose-700 dark:text-rose-300'
+    case 'observing':
+    case 'checking':
+    case 'running':
+      return 'border-sky-500/25 bg-sky-500/12 text-sky-700 dark:text-sky-300'
+    case 'pending':
+    case 'unknown':
+    case 'skipped':
+    case 'interrupted':
+      return 'border-amber-500/25 bg-amber-500/12 text-amber-700 dark:text-amber-300'
+    default:
+      return 'border-border/70 bg-muted/50 text-muted-foreground'
+  }
+}
+function questionLabel(index: number): string {
+  const names = [
+    t('Q1 代码阅读', 'Q1 Code'),
+    t('Q2 代码阅读', 'Q2 Code'),
+    t('Q3 逻辑推理', 'Q3 Logic'),
+    t('Q4 逻辑推理', 'Q4 Logic'),
+    t('Q5 结构化输出', 'Q5 JSON'),
+  ]
+  return names[index] || `Q${index + 1}`
+}
+function runRecordKey(r: QualityRun): string {
+  return `${r.run_id || ''}:${r.model}:${r.started}`
+}
+function runPrimaryReason(r: QualityRun): string {
+  if (r.reason) return r.reason
+  return r.samples.find((s) => s.reason)?.reason || ''
+}
+function runReasonText(r: QualityRun): string {
+  const reason = runPrimaryReason(r)
+  if (!reason) return ''
+  return r.status === 'skipped' ? blockReason(reason) : label(reason)
+}
+const summaryCounts = computed(() => {
+  let healthy = 0
+  let issues = 0
+  for (const r of results.value) {
+    const outcomes = Object.values(r.outcome || {})
+    const hasIssue = ['failed', 'interrupted', 'skipped'].includes(r.status) || outcomes.some((v) => v !== 'healthy')
+    if (hasIssue) issues += 1
+    else if (outcomes.length > 0 && outcomes.every((v) => v === 'healthy')) healthy += 1
+  }
+  return { total: results.value.length, healthy, issues }
+})
+const hasActiveFilters = computed(() => Boolean(modelFilter.value || resultFilter.value || dateFilter.value))
+function clearFilters() {
+  modelFilter.value = ''
+  resultFilter.value = ''
+  dateFilter.value = ''
 }
 
 let timer: number
@@ -218,17 +302,35 @@ async function records(more = false) {
   error.value = ''
   history.value = true
   try {
-    const { runs: page } = await apiClient.get<{ runs: QualityRun[] }>(base + '/quality-runs', {
-      before: more ? runs.value[runs.value.length - 1]?.started : undefined,
+    const lastLoaded = more ? runs.value[runs.value.length - 1] : undefined
+    const response = await apiClient.get<{ runs: QualityRun[]; has_more?: boolean }>(base + '/quality-runs', {
+      model: modelFilter.value || undefined,
+      before: lastLoaded?.started,
+      before_model: lastLoaded ? lastLoaded.model : undefined,
     })
-    runs.value = more ? [...runs.value, ...page] : page
-    hasMore.value = page.length === 50
+    const page = Array.isArray(response.runs) ? response.runs : []
+    const discovered = page.map((r) => r.model).filter(Boolean)
+    if (discovered.length) {
+      knownHistoryModels.value = [...new Set([...knownHistoryModels.value, ...discovered])]
+    }
+    if (more) {
+      const seen = new Set(runs.value.map(runRecordKey))
+      runs.value = [...runs.value, ...page.filter((r) => !seen.has(runRecordKey(r)))]
+    } else {
+      runs.value = page
+    }
+    hasMore.value = typeof response.has_more === 'boolean' ? response.has_more : page.length >= 100
   } catch (e) {
     error.value = alertMessage(e)
   } finally {
     busy.value = false
   }
 }
+watch(modelFilter, () => {
+  if (history.value) {
+    void records(false)
+  }
+})
 async function persistPolicy(p: Policy) {
   busy.value = true
   error.value = ''
@@ -292,7 +394,7 @@ onUnmounted(() => {
 </script>
 <template>
   <Dialog :open="true" @update:open="!$event && emit('close')">
-    <DialogContent class="flex max-h-[92svh] flex-col gap-3 overflow-hidden p-4 sm:max-w-[690px] sm:p-5">
+    <DialogContent class="flex max-h-[92svh] flex-col gap-3 overflow-hidden p-4 sm:max-w-[760px] sm:p-5">
       <DialogHeader>
         <DialogTitle class="flex items-center gap-2">
           <Activity class="size-5 text-primary" />{{ t('模型质量巡检', 'Model quality checks') }}
@@ -319,10 +421,10 @@ onUnmounted(() => {
         </Button>
         <span class="ml-auto text-xs text-muted-foreground">{{ t('北京时间', 'UTC+8') }}</span>
       </div>
-      <div ref="scrollArea" class="grid min-h-0 grid-cols-1 gap-3 overflow-y-auto px-1 py-1">
-        <div v-if="error" role="alert" class="text-sm text-destructive">{{ error }}</div>
-        <div v-if="pollError" role="alert" class="text-sm text-destructive">{{ pollError }}</div>
-        <div v-if="saved" class="grid grid-cols-1 gap-2 rounded-lg bg-muted/60 p-3 text-xs sm:grid-cols-2" role="status">
+      <div ref="scrollArea" class="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-1 py-1">
+        <div v-if="error" role="alert" class="shrink-0 text-sm text-destructive">{{ error }}</div>
+        <div v-if="pollError" role="alert" class="shrink-0 text-sm text-destructive">{{ pollError }}</div>
+        <div v-if="saved" class="grid shrink-0 grid-cols-1 gap-2 rounded-lg bg-muted/60 p-3 text-xs sm:grid-cols-2" role="status">
           <div class="grid gap-1">
             <div class="text-muted-foreground">{{ t('上次实际检测', 'Last model check') }}</div>
             <template v-if="last">
@@ -369,65 +471,224 @@ onUnmounted(() => {
         </div>
         <div v-if="busy && !policy" class="text-sm">{{ t('加载中…', 'Loading…') }}</div>
         <template v-if="history">
-          <div class="grid grid-cols-1 gap-2 sm:grid-cols-3">
+          <div class="grid shrink-0 grid-cols-1 gap-2 sm:grid-cols-3">
             <select
               v-model="modelFilter"
-              class="rounded-md border bg-background p-2 text-sm"
+              class="h-9 w-full min-w-0 rounded-md border border-border/70 bg-muted/30 px-2.5 text-sm text-foreground outline-none transition-colors focus:border-primary/60"
               :aria-label="t('模型', 'Model')"
             >
               <option value="">{{ t('全部模型', 'All models') }}</option>
-              <option v-for="id in new Set([...models, ...runs.map((r) => r.model)])" :key="id">
+              <option v-for="id in historyModelOptions" :key="id">
                 {{ id }}
               </option>
             </select>
             <select
               v-model="resultFilter"
-              class="rounded-md border bg-background p-2 text-sm"
+              class="h-9 w-full min-w-0 rounded-md border border-border/70 bg-muted/30 px-2.5 text-sm text-foreground outline-none transition-colors focus:border-primary/60"
               :aria-label="t('结论', 'Outcome')"
             >
               <option value="">{{ t('全部结果', 'All outcomes') }}</option>
               <option
-                v-for="k in ['healthy', 'degraded', 'unknown', 'pending', 'observing']"
+                v-for="k in ['healthy', 'degraded', 'unknown', 'pending', 'observing', 'skipped', 'failed', 'interrupted']"
                 :key="k"
                 :value="k"
               >
-                {{ label(k) }}
+                {{ k === 'skipped' || k === 'failed' || k === 'interrupted' ? qualityStatus(k, t) : label(k) }}
               </option>
             </select>
-            <Input v-model="dateFilter" type="text" inputmode="numeric" placeholder="YYYY-MM-DD" :aria-label="t('日期', 'Date')" />
+            <Input v-model="dateFilter" type="text" inputmode="numeric" class="h-9" placeholder="YYYY-MM-DD" :aria-label="t('日期', 'Date')" />
           </div>
-          <div v-if="!results.length && !busy" class="py-6 text-center text-sm text-muted-foreground">
+          <div class="flex shrink-0 flex-wrap items-center justify-between gap-2 px-0.5 text-xs text-muted-foreground">
+            <div class="flex flex-wrap items-center gap-2 tabular-nums">
+              <span>{{ t(`共 ${summaryCounts.total} 条`, `${summaryCounts.total} records`) }}</span>
+              <span v-if="summaryCounts.healthy" class="text-emerald-700 dark:text-emerald-300">
+                {{ t(`正常 ${summaryCounts.healthy}`, `${summaryCounts.healthy} healthy`) }}
+              </span>
+              <span v-if="summaryCounts.issues" class="text-amber-700 dark:text-amber-300">
+                {{ t(`异常/待确认 ${summaryCounts.issues}`, `${summaryCounts.issues} issues`) }}
+              </span>
+              <span v-if="hasMore" class="text-muted-foreground">
+                {{ t('（仅统计已载入记录，可点击底部加载更多）', '(Loaded records only; load older checks below)') }}
+              </span>
+            </div>
+            <Button v-if="hasActiveFilters" size="sm" variant="ghost" class="h-6 px-2 text-xs" @click="clearFilters">
+              {{ t('重置筛选', 'Reset filters') }}
+            </Button>
+          </div>
+          <div v-if="!results.length && !busy" class="shrink-0 py-8 text-center text-sm text-muted-foreground">
             {{ t('暂无匹配的检测记录', 'No matching checks') }}
           </div>
-          <details v-for="r in results" :key="r.model + r.started" class="rounded-lg border p-3 text-sm">
-            <summary class="cursor-pointer break-all font-medium">
-              {{ label(r.source || 'scheduled') }} · {{ r.model }} · {{ stamp(r.started) }} · {{ r.calls }} {{ t('次调用', 'calls') }} ·
-              {{ r.tokens }} tokens
-              <span v-if="!r.finished || ['failed', 'interrupted'].includes(r.status)" class="text-muted-foreground"> · {{ qualityStatus(r.status, t) }}</span>
-              <span v-for="(v, k) in r.outcome" :key="k" class="ml-1 text-xs">{{ label(k) }} · {{ label(v) }}</span>
+          <details
+            v-for="r in results"
+            :key="runRecordKey(r)"
+            class="group shrink-0 overflow-hidden rounded-xl border border-border/60 bg-card/40 text-sm transition-colors open:border-primary/35 open:bg-card/75"
+          >
+            <summary class="cursor-pointer list-none p-3.5 transition-colors hover:bg-muted/25 [&::-webkit-details-marker]:hidden">
+              <div class="flex flex-col gap-2">
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                  <div class="flex min-w-0 items-center gap-2">
+                    <ChevronRight class="size-4 shrink-0 text-muted-foreground transition-transform group-open:rotate-90" />
+                    <span class="break-all font-semibold text-foreground">
+                      {{ r.model || t('整轮巡检（未执行模型探测）', 'Full cycle (no model probe)') }}
+                    </span>
+                    <Badge variant="outline" class="shrink-0 whitespace-nowrap text-[11px] font-normal">
+                      {{ label(r.source || 'scheduled') }}
+                    </Badge>
+                  </div>
+                  <div class="flex flex-wrap items-center gap-1.5">
+                    <Badge
+                      v-if="!r.finished || ['failed', 'interrupted', 'skipped'].includes(r.status)"
+                      variant="outline"
+                      :class="['whitespace-nowrap text-[11px]', toneClass(r.status)]"
+                    >
+                      {{ qualityStatus(r.status, t) }}
+                    </Badge>
+                    <Badge
+                      v-for="(v, k) in r.outcome"
+                      :key="k"
+                      variant="outline"
+                      :class="['whitespace-nowrap text-[11px]', toneClass(v)]"
+                    >
+                      {{ label(k) }} · {{ label(v) }}
+                    </Badge>
+                  </div>
+                </div>
+                <div class="flex flex-wrap items-center gap-x-3 gap-y-1 pl-6 text-xs text-muted-foreground tabular-nums">
+                  <span>{{ stamp(r.started) }}</span>
+                  <span v-if="r.finished">{{ t('耗时', 'Duration') }} {{ formatDuration(r.started, r.finished) }}</span>
+                  <span>{{ r.calls }} {{ t('次调用', 'calls') }}</span>
+                  <span>{{ r.tokens.toLocaleString() }} tokens</span>
+                  <span
+                    v-if="runPrimaryReason(r)"
+                    class="rounded border border-amber-500/25 bg-amber-500/10 px-1.5 py-0.5 text-[11px] text-amber-700 dark:text-amber-300"
+                  >
+                    {{ runReasonText(r) }}
+                  </span>
+                </div>
+              </div>
             </summary>
-            <div v-if="r.finished" class="mt-2 text-xs text-muted-foreground">{{ t('结束时间', 'Finished') }} · {{ stamp(r.finished) }}</div>
-            <div
-              v-for="s in r.samples"
-              :key="s.kind + s.round"
-              class="mt-2 flex flex-wrap items-center gap-2 border-t pt-2"
-            >
-              <strong>{{ label(s.kind) }} #{{ s.round }}</strong><span>{{ label(s.verdict) }}</span>
-              <span v-if="s.candidate">{{ s.candidate }} · {{ s.confidence?.toFixed(1) }}%</span>
-              <span v-if="s.score !== undefined">{{ s.score }} / 100 · {{ t('基线', 'Baseline') }} {{ s.baseline ?? '—' }}</span>
-              <span>{{ s.calls ?? 0 }} {{ t('次调用', 'calls') }} · {{ s.tokens ?? 0 }} tokens</span>
-              <small v-if="s.passed?.length">{{
-                s.passed.map((v, i) => i + 1 + (v ? ' ✓' : ' ×')).join(' · ')
-              }}</small>
-              <span v-if="s.reason">{{ label(s.reason) }}</span><small class="text-muted-foreground">{{ s.reference }}</small>
+            <div class="space-y-3 border-t border-border/50 px-3.5 pb-3.5 pt-3">
+              <div class="grid grid-cols-2 gap-2.5 rounded-lg bg-muted/35 p-2.5 text-xs sm:grid-cols-4">
+                <div class="grid gap-0.5">
+                  <span class="text-muted-foreground">{{ t('开始时间', 'Started') }}</span>
+                  <span class="font-medium tabular-nums">{{ stamp(r.started) }}</span>
+                </div>
+                <div class="grid gap-0.5">
+                  <span class="text-muted-foreground">{{ t('结束时间', 'Finished') }}</span>
+                  <span class="font-medium tabular-nums">{{ r.finished ? stamp(r.finished) : '—' }}</span>
+                </div>
+                <div class="grid gap-0.5">
+                  <span class="text-muted-foreground">{{ t('耗时', 'Duration') }}</span>
+                  <span class="font-medium tabular-nums">{{ formatDuration(r.started, r.finished) }}</span>
+                </div>
+                <div class="grid gap-0.5">
+                  <span class="text-muted-foreground">{{ t('调用与用量', 'Calls & tokens') }}</span>
+                  <span class="font-medium tabular-nums">{{ r.calls }} {{ t('次', 'calls') }} · {{ r.tokens.toLocaleString() }}</span>
+                </div>
+              </div>
+
+              <div
+                v-if="r.reason"
+                :class="[
+                  'rounded-lg border px-3 py-2 text-xs',
+                  r.status === 'skipped'
+                    ? 'border-amber-500/25 bg-amber-500/10 text-amber-700 dark:text-amber-300'
+                    : 'border-rose-500/25 bg-rose-500/10 text-rose-700 dark:text-rose-300',
+                ]"
+              >
+                {{ r.status === 'skipped' ? t('跳过原因：', 'Skip reason: ') : t('任务原因：', 'Run reason: ') }}{{ r.status === 'skipped' ? blockReason(r.reason) : label(r.reason) }}
+              </div>
+
+              <div v-if="!r.samples.length" class="rounded-lg border border-border/50 bg-background/40 px-3 py-2.5 text-xs text-muted-foreground">
+                {{ t('本轮未发起模型调用。', 'No model calls were made in this run.') }}
+              </div>
+
+              <div
+                v-for="s in r.samples"
+                :key="s.kind + s.round"
+                class="space-y-2.5 rounded-lg border border-border/50 bg-background/40 p-3 text-xs"
+              >
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                  <div class="flex flex-wrap items-center gap-2">
+                    <strong class="text-sm text-foreground">
+                      {{ s.kind === 'fingerprint' ? t('模型匹配度', 'Model fingerprint') : t('模型能力', 'Task ability') }}
+                      · {{ t(`第 ${s.round} 轮`, `Round ${s.round}`) }}
+                    </strong>
+                    <Badge variant="outline" :class="['whitespace-nowrap text-[11px]', toneClass(s.verdict)]">
+                      {{ label(s.verdict) }}
+                    </Badge>
+                  </div>
+                  <span class="text-muted-foreground tabular-nums">
+                    {{ s.calls ?? 0 }} {{ t('次调用', 'calls') }} · {{ (s.tokens ?? 0).toLocaleString() }} tokens
+                  </span>
+                </div>
+
+                <div v-if="s.kind === 'fingerprint'" class="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                  <div class="grid gap-0.5">
+                    <span class="text-muted-foreground">{{ t('预测模型', 'Predicted model') }}</span>
+                    <span class="break-all font-mono text-foreground">{{ s.candidate || '—' }}</span>
+                  </div>
+                  <div class="grid gap-0.5">
+                    <span class="text-muted-foreground">{{ t('置信度', 'Confidence') }}</span>
+                    <span class="font-medium tabular-nums text-foreground">
+                      {{ s.confidence !== undefined ? `${s.confidence.toFixed(1)}%` : '—' }}
+                    </span>
+                  </div>
+                  <div class="grid gap-0.5">
+                    <span class="text-muted-foreground">{{ t('参考库快照', 'Reference snapshot') }}</span>
+                    <span class="tabular-nums text-foreground">{{ formatReference(s.reference) }}</span>
+                  </div>
+                </div>
+
+                <template v-else-if="s.kind === 'ability'">
+                  <div class="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                    <div class="grid gap-0.5">
+                      <span class="text-muted-foreground">{{ t('得分', 'Score') }}</span>
+                      <span class="font-medium tabular-nums text-foreground">
+                        {{ s.score !== undefined ? `${s.score} / 100` : '—' }}
+                      </span>
+                    </div>
+                    <div class="grid gap-0.5">
+                      <span class="text-muted-foreground">{{ t('历史基线', 'Baseline') }}</span>
+                      <span class="tabular-nums text-foreground">
+                        {{ s.baseline !== undefined ? `${s.baseline} / 100` : t('—（需≥3次正常样本）', '— (needs ≥3 normal runs)') }}
+                      </span>
+                    </div>
+                    <div class="grid gap-0.5">
+                      <span class="text-muted-foreground">{{ t('题库版本', 'Question bank') }}</span>
+                      <span class="font-mono text-foreground">{{ formatReference(s.reference) }}</span>
+                    </div>
+                  </div>
+                  <div v-if="s.passed?.length" class="flex flex-wrap gap-1.5 pt-0.5">
+                    <span
+                      v-for="(ok, idx) in s.passed"
+                      :key="idx"
+                      :class="[
+                        'inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[11px] font-medium whitespace-nowrap',
+                        ok
+                          ? 'border-emerald-500/25 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
+                          : 'border-rose-500/25 bg-rose-500/10 text-rose-700 dark:text-rose-300',
+                      ]"
+                    >
+                      {{ questionLabel(idx) }} {{ ok ? '✓' : '×' }}
+                    </span>
+                  </div>
+                </template>
+
+                <div
+                  v-if="s.reason"
+                  class="rounded-md border border-amber-500/25 bg-amber-500/10 px-2.5 py-1.5 text-amber-700 dark:text-amber-300"
+                >
+                  {{ t('原因：', 'Reason: ') }}{{ label(s.reason) }}
+                </div>
+              </div>
             </div>
-            <span v-if="r.reason" class="text-destructive">{{ label(r.reason) }}</span>
           </details>
-          <Button v-if="hasMore" :disabled="busy" variant="outline" @click="records(true)">
+          <Button v-if="hasMore" class="shrink-0" :disabled="busy" variant="outline" @click="records(true)">
             {{ t('加载更早记录', 'Load older checks') }}
           </Button>
         </template>
-        <form v-else-if="policy && saved" id="quality-form" class="grid grid-cols-1 gap-3 text-sm" @submit.prevent="save">
+        <form v-else-if="policy && saved" id="quality-form" class="grid shrink-0 grid-cols-1 gap-3 text-sm" @submit.prevent="save">
           <div
             v-if="Object.keys(saved.state.incidents).length"
             class="grid gap-1 rounded-lg border p-3 text-xs"
