@@ -474,7 +474,7 @@ onBeforeUnmount(() => {
             <Field orientation="horizontal" class="switch-setting">
               <FieldContent>
                 <FieldTitle>{{ t('只检查不修改', 'Check Only') }}</FieldTitle>
-                <FieldDescription>{{ t('手动和定时模型巡检仍会消耗额度，只记录结果。暂停自动续期、自动调权和外部告警。', 'Manual and scheduled model checks still use quota and record results. Automatic renewal, priority changes and external alerts are paused.') }}</FieldDescription>
+                <FieldDescription>{{ t('手动和定时模型巡检仍会消耗额度，只记录结果。暂停自动续期、自动调权及旧版策略告警；独立业务告警按服务端配置运行。', 'Manual and scheduled model checks still use quota and record results. Automatic renewal, priority changes and legacy policy alerts are paused. Independent business alerts follow server settings.') }}</FieldDescription>
               </FieldContent>
               <Switch v-model="form.dry_run" />
             </Field>

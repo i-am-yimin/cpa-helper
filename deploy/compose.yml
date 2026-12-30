@@ -39,6 +39,12 @@ services:
       CPA_HELPER_DATA_DIR: /app/data
       CPA_HELPER_SCHEDULER_SNAPSHOT: /app/data/scheduler/group-scheduler.json
       CPA_HELPER_LOGIN_VAULT_KEY: ${CPA_HELPER_LOGIN_VAULT_KEY:-}
+      CPA_HELPER_ALERT_BUSINESS_ENABLED: ${CPA_HELPER_ALERT_BUSINESS_ENABLED:-false}
+      CPA_HELPER_ALERT_SMTP_ADDR: ${CPA_HELPER_ALERT_SMTP_ADDR:-}
+      CPA_HELPER_ALERT_SMTP_USER: ${CPA_HELPER_ALERT_SMTP_USER:-}
+      CPA_HELPER_ALERT_SMTP_PASSWORD: ${CPA_HELPER_ALERT_SMTP_PASSWORD:-}
+      CPA_HELPER_ALERT_FROM: ${CPA_HELPER_ALERT_FROM:-}
+      CPA_HELPER_ALERT_TO: ${CPA_HELPER_ALERT_TO:-}
     extra_hosts:
       # Preserve verified HTTPS names while keeping IdP back-channel requests
       # on the existing local CAS reverse proxy instead of the public CDN.

@@ -24,6 +24,9 @@ type healthRuntime struct {
 	wg             sync.WaitGroup
 	sessions       sync.Map
 	alertTransport http.RoundTripper
+	mailTestMu     sync.Mutex
+	lastMailTest   time.Time
+	mailTestSender func(context.Context, string) error
 	detectorMu     sync.Mutex
 	detector       *lmfpd.Detector
 }

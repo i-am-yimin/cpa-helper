@@ -168,6 +168,19 @@ func (a *App) handleHealthAlerts(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	parts := strings.Split(strings.Trim(strings.TrimPrefix(r.URL.Path, "/api/alerts"), "/"), "/")
+	if len(parts) == 3 && parts[0] == "channels" && parts[1] == "email" && parts[2] == "test" {
+		if err = requireMethod(r, "POST"); err != nil {
+			return err
+		}
+		if !channels["email"].Configured || !channels["email"].Enabled {
+			return validationError("请先配置并启用邮件渠道")
+		}
+		if err = a.sendHealthTestMail(ctx); err != nil {
+			return err
+		}
+		writeJSON(w, 200, map[string]string{"status": "sent"})
+		return nil
+	}
 	if len(parts) == 2 && parts[0] == "channels" {
 		c, exists := channels[parts[1]]
 		if !exists {
@@ -227,6 +240,10 @@ func (a *App) handleHealthAlerts(w http.ResponseWriter, r *http.Request) error {
 	if err = requireMethod(r, "GET"); err != nil {
 		return err
 	}
+	businessNames := map[string]string{}
+	if businessAlertsEnabled() {
+		businessNames, _ = a.businessAlertNames(ctx)
+	}
 	rows, err := a.db.QueryContext(ctx, `SELECT a.id,a.scope,a.kind,a.message,a.created_at,a.resolved_at,a.ack_at,a.ack_by,COALESCE(h.auth_name,''),COALESCE(d.channel,''),COALESCE(d.status,'')
  FROM (SELECT * FROM keeper_alerts ORDER BY created_at DESC,id LIMIT 200) a LEFT JOIN codex_health h ON a.scope=h.scope LEFT JOIN keeper_deliveries d ON d.alert_id=a.id ORDER BY a.created_at DESC,a.id`)
 	if err != nil {
@@ -242,6 +259,9 @@ func (a *App) handleHealthAlerts(w http.ResponseWriter, r *http.Request) error {
 		}
 		if len(list) == 0 || list[len(list)-1].ID != v.ID {
 			v.Ref = alertReference(scope)
+			if strings.HasPrefix(scope, businessAlertPrefix) {
+				v.Name = businessNames[scope]
+			}
 			v.Deliveries = map[string]string{}
 			list = append(list, v)
 		}
@@ -255,13 +275,26 @@ func (a *App) handleHealthAlerts(w http.ResponseWriter, r *http.Request) error {
 	writeJSON(w, 200, map[string]any{"events": list, "channels": channels})
 	return nil
 }
-func alertReference(scope string) string { return "Codex-" + scope[:min(len(scope), 8)] }
+func alertReference(scope string) string {
+	if strings.HasPrefix(scope, businessAlertPrefix) {
+		rule, hash, _ := strings.Cut(strings.TrimPrefix(scope, businessAlertPrefix), ":")
+		return "CPA-" + rule + "-" + hash[:min(len(hash), 8)]
+	}
+	return "Codex-" + scope[:min(len(scope), 8)]
+}
 func (a *App) deliverHealth(ctx context.Context, cfg AppConfig) error {
-	if cfg.CodexKeeper.DryRun {
+	business := businessAlertsEnabled()
+	if cfg.CodexKeeper.DryRun && !business {
 		return nil
 	}
-	rows, err := a.db.QueryContext(ctx, `SELECT a.id,a.scope,a.kind,a.message,d.channel,d.attempts,a.created_at FROM keeper_deliveries d JOIN keeper_alerts a ON a.id=d.alert_id
- WHERE d.status IN ('queued','retry') AND d.next_at<=? ORDER BY d.next_at LIMIT 20`, time.Now().UnixMilli())
+	query := `SELECT a.id,a.scope,a.kind,a.message,d.channel,d.attempts,a.created_at FROM keeper_deliveries d JOIN keeper_alerts a ON a.id=d.alert_id
+ WHERE d.status IN ('queued','retry') AND d.next_at<=?`
+	if cfg.CodexKeeper.DryRun {
+		query += " AND a.scope LIKE 'business:%'"
+	} else if !business {
+		query += " AND a.scope NOT LIKE 'business:%'"
+	}
+	rows, err := a.db.QueryContext(ctx, query+" ORDER BY d.next_at LIMIT 20", time.Now().UnixMilli())
 	if err != nil {
 		return err
 	}
@@ -299,8 +332,12 @@ func (a *App) deliverHealth(ctx context.Context, cfg AppConfig) error {
 			return err
 		}
 		current, err := a.loadConfig(ctx)
-		if err != nil || current.CodexKeeper.DryRun {
+		if err != nil {
 			return err
+		}
+		isBusiness := strings.HasPrefix(j.scope, businessAlertPrefix)
+		if (isBusiness && !businessAlertsEnabled()) || (!isBusiness && current.CodexKeeper.DryRun) {
+			continue
 		}
 		status := "cancelled"
 		if v.Resolved == 0 && c.Enabled && slices.Contains(c.Events, v.Kind) {
@@ -371,6 +408,26 @@ func sendHealthNotice(ctx context.Context, c alertChannel, v healthAlert, transp
 	}
 	return nil
 }
+func (a *App) sendHealthTestMail(ctx context.Context) error {
+	a.health.mailTestMu.Lock()
+	if time.Since(a.health.lastMailTest) < time.Minute {
+		a.health.mailTestMu.Unlock()
+		return validationError("请等待一分钟后再发送测试邮件")
+	}
+	a.health.lastMailTest = time.Now()
+	a.health.mailTestMu.Unlock()
+	send := a.health.mailTestSender
+	if send == nil {
+		send = sendAlertMail
+	}
+	sendCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	if err := send(sendCtx, "CPA Helper 告警邮件链路测试。此邮件不代表业务异常，不包含凭证或请求内容。"); err != nil {
+		return validationError("测试邮件发送失败，请检查服务端 SMTP 配置及连接")
+	}
+	return nil
+}
+
 func sendAlertMail(ctx context.Context, msg string) error {
 	addr := notifyEnv("SMTP_ADDR")
 	host, port, err := net.SplitHostPort(addr)
@@ -421,7 +478,7 @@ func sendAlertMail(ctx context.Context, msg string) error {
 	if err != nil {
 		return err
 	}
-	if _, err = fmt.Fprintf(out, "From: %s\r\nTo: %s\r\nSubject: CPA Codex alert\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=UTF-8\r\n\r\n%s\r\n", from.Address, to.Address, msg); err != nil {
+	if _, err = fmt.Fprintf(out, "From: %s\r\nTo: %s\r\nSubject: CPA Helper alert\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=UTF-8\r\n\r\n%s\r\n", from.Address, to.Address, msg); err != nil {
 		return err
 	}
 	return out.Close()

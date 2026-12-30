@@ -77,6 +77,12 @@ function save(c: Channel) {
     toast.success(t('通知设置已保存', 'Notification settings saved'))
   })
 }
+function testEmail() {
+  void run(async () => {
+    await apiClient.post('/alerts/channels/email/test')
+    toast.success(t('测试邮件已发送，请检查收件箱', 'Test email sent. Check your inbox.'))
+  })
+}
 onMounted(() => run(refresh))
 </script>
 <template>
@@ -138,6 +144,9 @@ onMounted(() => run(refresh))
               <span v-if="!c.configured" class="text-xs text-muted-foreground">{{
                 t('服务端未配置', 'Not configured')
               }}</span>
+              <Button v-if="c.kind === 'email' && c.configured && c.enabled" size="sm" variant="outline" :disabled="busy" @click="testEmail">
+                {{ t('发送测试', 'Send test') }}
+              </Button>
               <Button size="sm" variant="outline" class="ml-auto" :disabled="busy" @click="save(c)">
                 {{ t('保存', 'Save') }}
               </Button>
@@ -178,7 +187,7 @@ onMounted(() => run(refresh))
             </div>
             <div class="flex flex-wrap gap-2 items-center">
               <Button
-                v-if="n.name && !n.resolved_at && ['auth', 'quality'].includes(n.kind)"
+                v-if="n.name && n.ref.startsWith('Codex-') && !n.resolved_at && ['auth', 'quality'].includes(n.kind)"
                 size="sm"
                 variant="outline"
                 @click="emit('inspect', n.name, n.kind === 'auth')"

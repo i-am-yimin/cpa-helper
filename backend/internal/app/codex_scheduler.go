@@ -46,7 +46,8 @@ func (a *App) startHealth(ctx context.Context) {
 	}
 	loop(3*time.Second, false, a.renewHealth)
 	loop(10*time.Second, true, a.qualityTick)
-	loop(5*time.Second, false, a.deliverHealth)
+	loop(5*time.Second, true, a.deliverHealth)
+	loop(60*time.Second, true, a.businessAlertTick)
 	loop(time.Minute, false, a.repairHealth)
 }
 func (a *App) enqueueHealthRenewal(ctx context.Context, cfg AppConfig, name, idx, key string, at time.Time) error {

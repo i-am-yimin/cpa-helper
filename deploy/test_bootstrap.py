@@ -42,5 +42,43 @@ class BootstrapVaultKeyTests(unittest.TestCase):
             self.assertEqual(vault_lines_again, ['CPA_HELPER_LOGIN_VAULT_KEY=' + key])
 
 
+class BootstrapAlertConfigTests(unittest.TestCase):
+    def test_no_file_no_change(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            env = root / '.env'
+            env.write_text('IMAGE=example\n')
+            bootstrap.ensure_alert_config(root / 'alerts.json', env)
+            self.assertEqual(env.read_text(), 'IMAGE=example\n')
+
+    def test_copy_only_allowed_keys_and_preserve_other_values(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            secret, env = root / 'alerts.json', root / '.env'
+            env.write_text('IMAGE=example\nCPA_HELPER_ALERT_BUSINESS_ENABLED=false\n')
+            secret.write_text(json.dumps({'CPA_HELPER_ALERT_BUSINESS_ENABLED': 'true'}))
+            secret.chmod(0o600)
+            from unittest.mock import patch
+            with patch.object(bootstrap.os, 'name', 'nt'):
+                bootstrap.ensure_alert_config(secret, env)
+                bootstrap.ensure_alert_config(secret, env)
+            self.assertEqual(env.read_text(), 'IMAGE=example\nCPA_HELPER_ALERT_BUSINESS_ENABLED=true\n')
+
+    def test_invalid_and_incomplete_configuration_fail_closed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            secret, env = root / 'alerts.json', root / '.env'
+            env.write_text('IMAGE=example\n')
+            from unittest.mock import patch
+            for value in ({'UNKNOWN': 'true'}, {'CPA_HELPER_ALERT_BUSINESS_ENABLED': 'true\nEVIL=1'},
+                          {'CPA_HELPER_ALERT_SMTP_PASSWORD': 'fake-only'}):
+                secret.write_text(json.dumps(value))
+                secret.chmod(0o600)
+                with patch.object(bootstrap.os, 'name', 'nt'):
+                    with self.assertRaises(ValueError):
+                        bootstrap.ensure_alert_config(secret, env)
+                self.assertEqual(env.read_text(), 'IMAGE=example\n')
+
+
 if __name__ == '__main__':
     unittest.main()

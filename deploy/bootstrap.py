@@ -43,6 +43,43 @@ def ensure_login_vault_key(secret_path, value, env_path):
             os.replace(str(temporary_env), str(env_path))
 
 
+ALERT_ENV_KEYS = (
+    'CPA_HELPER_ALERT_BUSINESS_ENABLED', 'CPA_HELPER_ALERT_SMTP_ADDR',
+    'CPA_HELPER_ALERT_SMTP_USER', 'CPA_HELPER_ALERT_SMTP_PASSWORD',
+    'CPA_HELPER_ALERT_FROM', 'CPA_HELPER_ALERT_TO',
+)
+
+
+def ensure_alert_config(secret_path, env_path):
+    """Copy only a narrowly scoped root-owned alert configuration each release."""
+    if not secret_path.exists():
+        return
+    if secret_path.is_symlink() or not secret_path.is_file():
+        raise ValueError('Invalid private alert configuration file')
+    if os.name == 'posix' and (secret_path.stat().st_mode & 0o077 or secret_path.stat().st_uid != 0):
+        raise ValueError('Private alert configuration must be root-only')
+    value = json.loads(secret_path.read_text())
+    if not isinstance(value, dict) or any(k not in ALERT_ENV_KEYS for k in value):
+        raise ValueError('Invalid private alert configuration keys')
+    # Restrict interpolation and injection. Supports Cloudflare API tokens and addresses.
+    if any(not isinstance(v, str) or not v or not all(ord(c) < 128 and (c.isalnum() or c in '@.:_+-') for c in v) for v in value.values()):
+        raise ValueError('Invalid private alert configuration values')
+    enabled = value.get('CPA_HELPER_ALERT_BUSINESS_ENABLED', 'false')
+    if enabled not in ('true', 'false'):
+        raise ValueError('Invalid business alert switch')
+    smtp = set(ALERT_ENV_KEYS[1:])
+    if smtp.intersection(value) and not smtp.issubset(value):
+        raise ValueError('Incomplete private SMTP configuration')
+    lines = env_path.read_text().splitlines()
+    lines = [line for line in lines if line.partition('=')[0] not in ALERT_ENV_KEYS]
+    lines.extend(k + '=' + value[k] for k in ALERT_ENV_KEYS if k in value)
+    temporary_env = env_path.with_suffix('.alerts.tmp')
+    with temporary_env.open('w') as handle:
+        os.chmod(str(temporary_env), 0o600)
+        handle.write('\n'.join(lines) + '\n')
+    os.replace(str(temporary_env), str(env_path))
+
+
 def prepare():
     os.umask(0o077)
     for name in ('core', 'auths', 'logs', 'helper', 'secrets'):
@@ -56,6 +93,7 @@ def prepare():
         os.chmod(str(SECRET), 0o600)
     value = json.loads(SECRET.read_text())
     ensure_login_vault_key(SECRET, value, Path(__file__).resolve().parent.parent / '.env')
+    ensure_alert_config(ROOT / 'secrets' / 'alerts.json', Path(__file__).resolve().parent.parent / '.env')
     config = ROOT / 'core' / 'config.yaml'
     if not config.exists():
         # JSON-quoted secrets are valid YAML scalars. No YAML dependency is needed.
