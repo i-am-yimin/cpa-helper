@@ -950,7 +950,7 @@ watch(tab, (value, previous) => { if (value === 'all' && previous !== 'all') voi
       <UpstreamEditor v-if="tab === 'configuration'" key="configuration" embedded />
       <Credentials v-else key="credentials" embedded />
     </KeepAlive>
-    <template v-else><CodexQuotaPolicyEditor :key="policyReset" :disabled="!canEdit('policy:global')" @dirty="policyDirty('policy:global', $event)" /><InspectionSettings /></template>
+    <template v-else><CodexQuotaPolicyEditor :key="policyReset" :disabled="!canEdit('policy:global')" @dirty="policyDirty('policy:global', $event)" /><InspectionSettings standalone /></template>
   </section>
 </template>
 

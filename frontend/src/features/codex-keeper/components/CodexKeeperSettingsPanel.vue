@@ -42,6 +42,7 @@ import {
   Play,
   Plus,
   RefreshCw,
+  Save,
   Square,
   Trash2,
 } from '@lucide/vue'
@@ -64,9 +65,11 @@ import type {
 } from '@/shared/types/api'
 import { formatDateTime } from '@/shared/utils/format'
 
+const props = defineProps<{ standalone?: boolean }>()
 const message = toast
 const { errorText, t } = useI18n()
 const isLoading = ref(false)
+const isSaving = ref(false)
 const isActing = ref(false)
 const status = ref<CodexKeeperStatus | null>(null)
 const priorityRules = ref<CodexKeeperPriorityRule[]>([])
@@ -193,6 +196,18 @@ function validateSettings() {
 async function saveSettings() {
   const saved = await updateCodexKeeperSettings(settingsPayload())
   applySettings(saved)
+}
+
+async function handleSave() {
+  isSaving.value = true
+  try {
+    await saveSettings()
+    message.success(t('巡检配置已保存', 'Inspection settings saved'))
+  } catch (error) {
+    message.error(errorText(error, '保存巡检配置失败', 'Failed to save inspection settings'))
+  } finally {
+    isSaving.value = false
+  }
 }
 
 async function loadSchedulePreview() {
@@ -328,6 +343,16 @@ onBeforeUnmount(() => {
           >
             <Play data-icon="inline-start" />
             {{ t('开始自动巡检', 'Start Automatic Inspection') }}
+          </Button>
+          <Button
+            v-if="props.standalone"
+            size="sm"
+            :disabled="isLoading || isSaving"
+            @click="handleSave"
+          >
+            <Spinner v-if="isSaving" data-icon="inline-start" />
+            <Save v-else data-icon="inline-start" />
+            {{ t('保存巡检配置', 'Save Inspection Settings') }}
           </Button>
           <Button
             size="sm"
