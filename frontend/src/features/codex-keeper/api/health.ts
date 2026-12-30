@@ -103,6 +103,7 @@ export interface QualityRun {
     verdict: string
     reference?: string
     reason?: string
+    detail?: string
   }[]
   reason?: string
   outcome: Record<string, string>

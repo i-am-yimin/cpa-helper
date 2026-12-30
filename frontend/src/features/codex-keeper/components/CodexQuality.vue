@@ -112,6 +112,7 @@ const labels = computed<Record<string, string>>(() => ({
   low_confidence: t('置信度不足', 'Low confidence'),
   unsupported: t('参考库未覆盖', 'No reference'),
   reference: t('参考库不可用', 'Reference unavailable'),
+  timeout: t('请求超时', 'Request timed out'),
   network: t('网络异常', 'Network failure'),
   truncated: t('响应不完整', 'Truncated reply'),
   http_401: t('需要复核授权', 'Checking authorization'),
@@ -127,7 +128,9 @@ const labels = computed<Record<string, string>>(() => ({
   sync_failed: t('同步未确认', 'Sync pending'),
 }))
 function label(key: string) {
-  return labels.value[key] || key
+  if (labels.value[key]) return labels.value[key]
+  if (key.startsWith('http_')) return t('上游 HTTP ' + key.slice(5), 'Upstream HTTP ' + key.slice(5))
+  return key
 }
 function blockReason(key: string) {
   return key === 'unsupported' ? t('此授权方式不支持巡检', 'Unsupported sign-in method') : label(key)
@@ -676,10 +679,14 @@ onUnmounted(() => {
                 </template>
 
                 <div
-                  v-if="s.reason"
+                  v-if="s.reason || s.detail"
                   class="rounded-md border border-amber-500/25 bg-amber-500/10 px-2.5 py-1.5 text-amber-700 dark:text-amber-300"
                 >
-                  {{ t('原因：', 'Reason: ') }}{{ label(s.reason) }}
+                  <div v-if="s.reason">{{ t('原因：', 'Reason: ') }}{{ label(s.reason) }}</div>
+                  <pre
+                    v-if="s.detail"
+                    class="mt-1.5 whitespace-pre-wrap break-all font-mono text-[11px] leading-relaxed text-foreground/90"
+                  >{{ s.detail }}</pre>
                 </div>
               </div>
             </div>

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"math/rand/v2"
+	"net/http"
 	"os"
 	"regexp"
 	"slices"
@@ -28,6 +29,7 @@ type qualitySample struct {
 	Candidate  string  `json:"candidate,omitempty"`
 	Reference  string  `json:"reference,omitempty"`
 	Reason     string  `json:"reason,omitempty"`
+	Detail     string  `json:"detail,omitempty"`
 	Passed     []bool  `json:"passed,omitempty"`
 }
 type qualityReport struct {
@@ -218,9 +220,24 @@ var snapshotSuffix = regexp.MustCompile(`(?:-\d{4}-\d{2}-\d{2}|-latest)$`)
 func qualityModelID(s string) string {
 	return snapshotSuffix.ReplaceAllString(strings.ToLower(strings.TrimSpace(s)), "")
 }
+func clipQualityDetail(raw string, maxChars int) string {
+	text := strings.TrimSpace(raw)
+	if text == "" || maxChars <= 0 {
+		return text
+	}
+	runes := []rune(text)
+	if len(runes) <= maxChars {
+		return text
+	}
+	return string(runes[:maxChars]) + "…"
+}
+
 func rankQuality(s *qualitySample, m string, p qualityPolicy, analysis *lmfpd.Analysis) {
 	if analysis == nil || analysis.Prediction == "" || analysis.UsedOutputs != 3 || analysis.Decision != "scored" || analysis.Probability == nil {
 		s.Reason = "insufficient"
+		if analysis != nil {
+			s.Detail = fmt.Sprintf("分析未得出有效分数（decision=%s，有效样本=%d，prediction=%q）", analysis.Decision, analysis.UsedOutputs, analysis.Prediction)
+		}
 		return
 	}
 	s.Candidate = analysis.Prediction
@@ -235,10 +252,12 @@ func rankQuality(s *qualitySample, m string, p qualityPolicy, analysis *lmfpd.An
 	}
 	if !covered {
 		s.Reason = "unsupported"
+		s.Detail = fmt.Sprintf("参考库未覆盖模型 %s（预测=%s，置信度=%.1f%%）", m, analysis.Prediction, s.Confidence)
 		return
 	}
 	if s.Confidence < float64(p.Confidence) {
 		s.Reason = "low_confidence"
+		s.Detail = fmt.Sprintf("预测模型 %s 置信度 %.1f%% 低于阈值 %d%%", analysis.Prediction, s.Confidence, p.Confidence)
 		return
 	}
 	s.Verdict = "ok"
@@ -262,26 +281,42 @@ type modelResult struct {
 }
 
 func qualityText(data []byte) (string, int, string) {
+	text, tokens, reason, _ := qualityTextDetail(data)
+	return text, tokens, reason
+}
+
+func qualityTextDetail(data []byte) (string, int, string, string) {
 	var outer struct {
 		Status int             `json:"status_code"`
 		Body   json.RawMessage `json:"body"`
 	}
 	if json.Unmarshal(data, &outer) != nil || outer.Status == 0 {
-		return "", 0, "invalid_response"
+		return "", 0, "invalid_response", "CPA 响应无法解析或缺少 status_code：" + clipQualityDetail(string(data), 1200)
+	}
+	rawBody := strings.TrimSpace(string(outer.Body))
+	if strings.HasPrefix(rawBody, "\"") {
+		var unquoted string
+		if json.Unmarshal(outer.Body, &unquoted) == nil {
+			rawBody = strings.TrimSpace(unquoted)
+		}
 	}
 	if outer.Status != 200 {
-		return "", 0, "http_" + strconv.Itoa(outer.Status)
+		detail := fmt.Sprintf("上游返回 HTTP %d", outer.Status)
+		if rawBody != "" {
+			detail += "：" + clipQualityDetail(rawBody, 1200)
+		}
+		return "", 0, "http_" + strconv.Itoa(outer.Status), detail
 	}
 	body := strings.TrimSpace(string(outer.Body))
 	if strings.HasPrefix(body, "\"") {
 		if json.Unmarshal(outer.Body, &body) != nil {
-			return "", 0, "invalid_response"
+			return "", 0, "invalid_response", "上游字符串响应解码失败：" + clipQualityDetail(string(outer.Body), 1200)
 		}
 	}
 	var answer modelResult
 	if strings.HasPrefix(strings.TrimSpace(body), "{") {
 		if json.Unmarshal([]byte(body), &answer) != nil {
-			return "", 0, "invalid_response"
+			return "", 0, "invalid_response", "上游 JSON 响应解析失败：" + clipQualityDetail(body, 1200)
 		}
 	} else {
 		completed := false
@@ -299,22 +334,22 @@ func qualityText(data []byte) (string, int, string) {
 				Response modelResult `json:"response"`
 			}
 			if json.Unmarshal([]byte(payload), &ev) != nil {
-				return "", 0, "truncated"
+				return "", 0, "truncated", "SSE 事件解析失败（流中断或截断）：" + clipQualityDetail(payload, 1200)
 			}
 			switch ev.Type {
 			case "response.failed", "response.incomplete", "error":
-				return "", 0, "incomplete"
+				return "", 0, "incomplete", fmt.Sprintf("上游返回 %s 事件：%s", ev.Type, clipQualityDetail(payload, 1200))
 			case "response.completed":
 				completed = true
 				answer = ev.Response
 			}
 		}
 		if !completed {
-			return "", 0, "truncated"
+			return "", 0, "truncated", "SSE 流未收到 response.completed 事件：" + clipQualityDetail(body, 1200)
 		}
 	}
 	if answer.Status != "completed" {
-		return "", 0, "incomplete"
+		return "", 0, "incomplete", fmt.Sprintf("模型响应状态为 %q（非 completed）：%s", answer.Status, clipQualityDetail(body, 1200))
 	}
 	var buf strings.Builder
 	for _, v := range answer.Output {
@@ -325,9 +360,9 @@ func qualityText(data []byte) (string, int, string) {
 		}
 	}
 	if strings.TrimSpace(buf.String()) == "" {
-		return "", answer.Usage.Total, "empty"
+		return "", answer.Usage.Total, "empty", fmt.Sprintf("模型返回 completed 但 output_text 为空（tokens=%d）", answer.Usage.Total)
 	}
-	return buf.String(), answer.Usage.Total, ""
+	return buf.String(), answer.Usage.Total, "", ""
 }
 
 type qualityProbe struct {
@@ -340,41 +375,49 @@ type qualityProbe struct {
 }
 
 func (q *qualityProbe) ask(ctx context.Context, prompt string) (string, string) {
+	text, reason, _ := q.askWithDetail(ctx, prompt)
+	return text, reason
+}
+
+func (q *qualityProbe) askWithDetail(ctx context.Context, prompt string) (string, string, string) {
 	a, h := q.app, q.h
 	if strings.Contains(prompt, "$TOKEN$") {
-		return "", "invalid_prompt"
+		return "", "invalid_prompt", "提示词包含保留占位符"
 	}
 	cfg, err := a.loadConfig(ctx)
 	if err != nil || healthInstance(cfg) != healthInstance(q.cfg) {
-		return "", "stopped"
+		return "", "stopped", "运行配置已变化"
 	}
 	if q.job != nil && cfg.CodexKeeper.DryRun {
 		q.job.observe = true
 	}
 	if _, waiting := a.health.sessions.Load(h.Name); waiting {
-		return "", "stopped"
+		return "", "stopped", "凭证正在等待重新授权"
 	}
 	item, err := a.liveHealthTarget(ctx, cfg, h.Name, h.Scope)
 	if errors.Is(err, errHealthManagementAuth) {
-		return "", "management_401"
+		return "", "management_401", "CPA 管理密钥认证失败（HTTP 401）"
 	}
-	if err != nil || keeperBool(item["disabled"]) || keeperBool(item["use_siwc"]) || healthLoginRequired(item) {
-		return "", "unavailable"
+	if err != nil {
+		return "", "unavailable", "读取目标凭证失败：" + clipQualityDetail(err.Error(), 800)
+	}
+	if keeperBool(item["disabled"]) || keeperBool(item["use_siwc"]) || healthLoginRequired(item) {
+		return "", "unavailable", "凭证当前已停用、不支持或需要重新登录"
 	}
 	current, err := a.storedHealth(ctx, h.Name)
 	manual := q.job != nil && q.job.run.Source == "manual"
 	if err != nil || (!manual && (current == nil || current.Scope != h.Scope || current.Policy.Version != h.Policy.Version || !current.Policy.Enabled)) {
-		return "", "stopped"
+		return "", "stopped", "巡检策略已变更或关闭"
 	}
 	if current == nil || current.Scope != h.Scope {
 		current = h
 	}
 	if reason, e := a.qualityGuard(ctx, current, item); e != nil || reason != "" {
-		return "", "stopped"
+		return "", "stopped", "凭证当前受限：" + reason
 	}
 	req, err := json.Marshal(map[string]any{"model": q.report.Model, "store": false, "stream": true, "instructions": "Follow the requested output format exactly.", "input": []any{map[string]any{"role": "user", "content": []any{map[string]string{"type": "input_text", "text": prompt}}}}})
 	if err != nil || strings.Contains(string(req), "$TOKEN$") {
-		return "", "invalid_prompt"
+		return "", "invalid_prompt", "请求体序列化失败或包含保留占位符"
 	}
 	header := map[string]string{"Authorization": "Bearer $TOKEN$", "Accept": "text/event-stream", "Content-Type": "application/json", "User-Agent": "codex_cli_rs/0.76.0", "originator": "codex_cli_rs"}
 	if id := healthAccountID(item); id != "" {
@@ -383,28 +426,41 @@ func (q *qualityProbe) ask(ctx context.Context, prompt string) (string, string) 
 	body := map[string]any{"auth_index": healthIndex(item), "method": "POST", "url": "https://chatgpt.com/backend-api/codex/responses", "header": header, "data": string(req)}
 	r, err := a.db.ExecContext(ctx, `UPDATE codex_checks SET calls=calls+1 WHERE scope=? AND model=? AND cycle=? AND calls<24 AND finished_at=0`, h.Scope, q.report.Model, q.cycle)
 	if err != nil {
-		return "", "budget"
+		return "", "budget", "更新调用计数失败：" + clipQualityDetail(err.Error(), 400)
 	}
 	if n, _ := r.RowsAffected(); n != 1 {
-		return "", "budget"
+		return "", "budget", "本周期单模型调用已达上限（24 次）"
 	}
 	q.report.Calls++
-	cfg.CodexKeeper.CPATimeoutSeconds = 65
-	data, err := a.healthRequest(ctx, cfg, "POST", "requests/api-call", nil, body)
+	timeoutSec := max(120, cfg.CodexKeeper.CPATimeoutSeconds)
+	client := httpClient(time.Duration(timeoutSec) * time.Second)
+	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	start := time.Now()
+	resp, data, err := doJSON(ctx, client, http.MethodPost, makeURL(cfg.Collector.CLIProxyURL, "/v8/management/requests/api-call", nil), managementHeaders(cfg.Collector.ManagementKey), body)
+	elapsed := time.Since(start).Seconds()
 	if err != nil {
-		if errors.Is(err, errHealthManagementAuth) {
-			return "", "management_401"
+		if errors.Is(err, context.DeadlineExceeded) || os.IsTimeout(err) || strings.Contains(strings.ToLower(err.Error()), "timeout") {
+			return "", "timeout", fmt.Sprintf("请求超时（上限 %ds，已耗时 %.1fs）：%s", timeoutSec, elapsed, clipQualityDetail(err.Error(), 800))
 		}
-		return "", "network"
+		return "", "network", fmt.Sprintf("网络传输错误（耗时 %.1fs）：%s", elapsed, clipQualityDetail(err.Error(), 800))
 	}
-	text, tokens, reason := qualityText(data)
+	if resp.StatusCode == 401 {
+		return "", "management_401", fmt.Sprintf("CPA 管理接口返回 HTTP 401（耗时 %.1fs）：%s", elapsed, clipQualityDetail(string(data), 800))
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return "", "network", fmt.Sprintf("CPA /v8/management/requests/api-call 返回 HTTP %d（耗时 %.1fs）：%s", resp.StatusCode, elapsed, clipQualityDetail(string(data), 1200))
+	}
+	text, tokens, reason, detail := qualityTextDetail(data)
 	q.report.Tokens += tokens
 	if reason == "http_401" && (q.job == nil || !q.job.observe) {
 		if fresh, e := a.loadConfig(ctx); e == nil && healthInstance(fresh) == healthInstance(cfg) {
 			_ = a.enqueueHealthRenewal(ctx, fresh, h.Name, healthIndex(item), healthDigest(h.Scope, q.report.Model, strconv.FormatInt(q.cycle, 10)), time.Now())
 		}
 	}
-	return text, reason
+	if reason != "" && detail != "" {
+		detail = fmt.Sprintf("（耗时 %.1fs）%s", elapsed, detail)
+	}
+	return text, reason, detail
 }
 func (q *qualityProbe) sample(ctx context.Context, kind string, round int, prior healthIncident) qualitySample {
 	s := qualitySample{Kind: kind, Round: round, Verdict: "unknown"}
@@ -412,10 +468,16 @@ func (q *qualityProbe) sample(ctx context.Context, kind string, round int, prior
 		s.Baseline = qualityBaseline(prior.History)
 		s.Reference = "codex-questions-v1"
 		score := 0
-		for _, task := range qualityQuestions() {
-			text, reason := q.ask(ctx, task.prompt)
+		questions := qualityQuestions()
+		for i, task := range questions {
+			text, reason, detail := q.askWithDetail(ctx, task.prompt)
 			if reason != "" {
 				s.Reason = reason
+				if detail != "" {
+					s.Detail = fmt.Sprintf("第 %d/%d 题失败：%s", i+1, len(questions), detail)
+				} else {
+					s.Detail = fmt.Sprintf("第 %d/%d 题失败（%s）", i+1, len(questions), reason)
+				}
 				return s
 			}
 			passed := task.matches(text)
@@ -431,19 +493,26 @@ func (q *qualityProbe) sample(ctx context.Context, kind string, round int, prior
 	d, err := q.app.localDetector(ctx)
 	if err != nil {
 		s.Reason = "reference"
+		s.Detail = "加载本地指纹参考库失败：" + clipQualityDetail(err.Error(), 800)
 		return s
 	}
 	s.Reference = d.BuiltAt()
 	tasks, err := lmfpd.GenerateChallenges(3)
 	if err != nil {
 		s.Reason = "reference"
+		s.Detail = "生成指纹挑战题失败：" + clipQualityDetail(err.Error(), 800)
 		return s
 	}
 	var outputs []lmfpd.Output
-	for _, task := range tasks {
-		text, reason := q.ask(ctx, task.Prompt)
+	for i, task := range tasks {
+		text, reason, detail := q.askWithDetail(ctx, task.Prompt)
 		if reason != "" {
 			s.Reason = reason
+			if detail != "" {
+				s.Detail = fmt.Sprintf("第 %d/%d 次挑战失败：%s", i+1, len(tasks), detail)
+			} else {
+				s.Detail = fmt.Sprintf("第 %d/%d 次挑战失败（%s）", i+1, len(tasks), reason)
+			}
 			return s
 		}
 		outputs = append(outputs, lmfpd.Output{Text: text, ExpectedCount: task.ExpectedCount})
@@ -453,6 +522,7 @@ func (q *qualityProbe) sample(ctx context.Context, kind string, round int, prior
 	q.app.health.detectorMu.Unlock()
 	if err != nil {
 		s.Reason = "insufficient"
+		s.Detail = "指纹分析失败：" + clipQualityDetail(err.Error(), 800)
 		return s
 	}
 	rankQuality(&s, q.report.Model, q.h.Policy, analysis)

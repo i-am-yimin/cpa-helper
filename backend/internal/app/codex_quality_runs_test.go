@@ -278,6 +278,103 @@ func TestHealthQualitySchedule(t *testing.T) {
 	}
 }
 
+func TestHealthProbeDiagnosticDetails(t *testing.T) {
+	// 1. CPA returns HTTP 502 with body -> reason="network", detail keeps status & body + step number.
+	a1 := newQuotaTestApp(t)
+	ctx := context.Background()
+	srv502 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v8/management/credentials":
+			_ = json.NewEncoder(w).Encode(map[string]any{"files": []any{
+				map[string]any{"id": "id-1", "auth_index": "idx-1", "name": healthName, "provider": "codex", "type": "codex", "disabled": false, "account_id": "acct-1", "adopted": true},
+			}})
+		case "/v8/management/requests/api-call":
+			w.WriteHeader(http.StatusBadGateway)
+			_, _ = w.Write([]byte(`{"error":"upstream dial tcp reset by peer"}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(srv502.Close)
+	configureKeeperTestCPA(t, a1, srv502.URL, func(c *AppConfig) { c.CodexKeeper.DryRun = false })
+	cfg1, err := a1.loadConfig(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h1 := &codexHealth{Name: healthName, Scope: healthScope(cfg1, map[string]any{"id": "id-1", "account_id": "acct-1"}), Policy: defaultQualityPolicy(), State: guardState{Incidents: map[string]healthIncident{}}}
+	if _, err := a1.db.ExecContext(ctx, `INSERT INTO codex_checks(scope,model,cycle,started_at) VALUES(?,?,1,1)`, h1.Scope, "test-model"); err != nil {
+		t.Fatal(err)
+	}
+	q1 := &qualityProbe{app: a1, cfg: cfg1, h: h1, cycle: 1, report: &qualityReport{Model: "test-model"}, job: &qualityJob{run: qualityRun{Source: "manual"}}}
+	s1 := q1.sample(ctx, "ability", 1, healthIncident{})
+	if s1.Reason != "network" || !strings.Contains(s1.Detail, "第 1/5 题失败") || !strings.Contains(s1.Detail, "HTTP 502") || !strings.Contains(s1.Detail, "upstream dial tcp reset by peer") {
+		t.Fatalf("unexpected 502 diagnostic sample: %+v", s1)
+	}
+
+	// 2. Upstream returns HTTP 503 inside api-call -> reason="http_503", detail preserves error body.
+	a2 := newQuotaTestApp(t)
+	srv503 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v8/management/credentials":
+			_ = json.NewEncoder(w).Encode(map[string]any{"files": []any{
+				map[string]any{"id": "id-1", "auth_index": "idx-1", "name": healthName, "provider": "codex", "type": "codex", "disabled": false, "account_id": "acct-1", "adopted": true},
+			}})
+		case "/v8/management/requests/api-call":
+			_ = json.NewEncoder(w).Encode(map[string]any{"status_code": 503, "body": map[string]any{"error": map[string]any{"message": "server overloaded"}}})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(srv503.Close)
+	configureKeeperTestCPA(t, a2, srv503.URL, func(c *AppConfig) { c.CodexKeeper.DryRun = false })
+	cfg2, err := a2.loadConfig(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h2 := &codexHealth{Name: healthName, Scope: healthScope(cfg2, map[string]any{"id": "id-1", "account_id": "acct-1"}), Policy: defaultQualityPolicy(), State: guardState{Incidents: map[string]healthIncident{}}}
+	if _, err := a2.db.ExecContext(ctx, `INSERT INTO codex_checks(scope,model,cycle,started_at) VALUES(?,?,1,1)`, h2.Scope, "test-model"); err != nil {
+		t.Fatal(err)
+	}
+	q2 := &qualityProbe{app: a2, cfg: cfg2, h: h2, cycle: 1, report: &qualityReport{Model: "test-model"}, job: &qualityJob{run: qualityRun{Source: "manual"}}}
+	s2 := q2.sample(ctx, "ability", 1, healthIncident{})
+	if s2.Reason != "http_503" || !strings.Contains(s2.Detail, "HTTP 503") || !strings.Contains(s2.Detail, "server overloaded") {
+		t.Fatalf("unexpected 503 diagnostic sample: %+v", s2)
+	}
+
+	// 3. DeadlineExceeded context error -> reason="timeout", detail mentions timeout.
+	a3 := newQuotaTestApp(t)
+	srvSlow := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v8/management/credentials":
+			_ = json.NewEncoder(w).Encode(map[string]any{"files": []any{
+				map[string]any{"id": "id-1", "auth_index": "idx-1", "name": healthName, "provider": "codex", "type": "codex", "disabled": false, "account_id": "acct-1", "adopted": true},
+			}})
+		case "/v8/management/requests/api-call":
+			time.Sleep(400 * time.Millisecond)
+			w.WriteHeader(http.StatusOK)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(srvSlow.Close)
+	configureKeeperTestCPA(t, a3, srvSlow.URL, func(c *AppConfig) { c.CodexKeeper.DryRun = false })
+	cfg3, err := a3.loadConfig(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h3 := &codexHealth{Name: healthName, Scope: healthScope(cfg3, map[string]any{"id": "id-1", "account_id": "acct-1"}), Policy: defaultQualityPolicy(), State: guardState{Incidents: map[string]healthIncident{}}}
+	if _, err := a3.db.ExecContext(ctx, `INSERT INTO codex_checks(scope,model,cycle,started_at) VALUES(?,?,1,1)`, h3.Scope, "test-model"); err != nil {
+		t.Fatal(err)
+	}
+	q3 := &qualityProbe{app: a3, cfg: cfg3, h: h3, cycle: 1, report: &qualityReport{Model: "test-model"}, job: &qualityJob{run: qualityRun{Source: "manual"}}}
+	tCtx, cancel := context.WithTimeout(ctx, 80*time.Millisecond)
+	defer cancel()
+	_, reason3, detail3 := q3.askWithDetail(tCtx, "hello")
+	if reason3 != "timeout" || !strings.Contains(detail3, "超时") {
+		t.Fatalf("unexpected timeout result: reason=%q detail=%q", reason3, detail3)
+	}
+}
+
 func TestHealthManualGuards(t *testing.T) {
 	a, cfg, m := healthFixture(t)
 	api := a.Routes()
