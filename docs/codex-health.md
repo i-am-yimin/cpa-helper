@@ -19,6 +19,24 @@
 - **单条绑定与一键复制**：打开某条凭证的「重新授权」弹窗，展开「登录辅助（本地 2FA）」即可绑定或临时加载凭据，支持一键复制账号、密码（默认掩码，可按需显示）、本地 6 位动态码以及打开/复制在线 2FA 网址。
 - **批量导入**：点击页面顶部「登录凭据」，粘贴多行 `账号----密码----2FA`，按邮箱自动匹配唯一的 Codex OAuth 凭证并加密入库。空行和 `#` 注释行会跳过，响应结果不会回显密码、2FA 种子或取码网址。
 
+### 本机有头浏览器重授权助手
+
+若希望把「打开授权页 → 填写邮箱/密码/本地 2FA → 拦截本地回调并提交核验」也自动化，可在自己电脑运行仓库附带的**可见浏览器**助手脚本（复用本机 Chrome/Edge 与 `frontend/node_modules/playwright-core`，始终以非无头窗口运行，遇到人机校验或邮箱验证码时自动暂停等待人工点击，不尝试绕过任何验证）：
+
+```sh
+# 1. 处理指定凭证（按文件名或邮箱）
+node scripts/codex-reauth-assistant.mjs --account user@example.com
+
+# 2. 一次性处理所有「待重授权」的 Codex OAuth 凭证
+node scripts/codex-reauth-assistant.mjs --all-required
+
+# 3. 持续监听（每 15 秒轮询一次，发现「待重授权」自动弹窗处理）
+node scripts/codex-reauth-assistant.mjs --watch
+```
+
+- 首次运行会在持久化浏览器目录（`~/.cpa-helper-reauth/admin-profile`）打开 Helper 页面完成一次 CAS 管理员登录，后续自动复用；每次执行 OpenAI OAuth 都会使用全新的隔离窗口，避免多账号串号。
+- 也可在 `frontend/` 下运行 `npm run reauth -- --watch`。完整参数见 `node scripts/codex-reauth-assistant.mjs --help`。
+
 ## 401 和运行模式
 
 - 每条新入库的上游 401 仅建立待复查事件。通过实例、文件名或真实索引核对唯一目标，重复事件合并。超出一小时的旧事件丢弃。关闭用量采集后，只有现有 Keeper 巡检和已开启的模型巡检能触发检查。Helper 不重放用户请求。
