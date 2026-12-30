@@ -2,6 +2,7 @@
 import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { subscribeRealtime } from '@/shared/api/realtime'
 const CodexReauthorize = defineAsyncComponent(() => import('../components/CodexReauthorize.vue'))
+const CodexLoginVaultImport = defineAsyncComponent(() => import('../components/CodexLoginVaultImport.vue'))
 const CodexAlerts = defineAsyncComponent(() => import('../components/CodexAlerts.vue'))
 const CodexQuality = defineAsyncComponent(() => import('../components/CodexQuality.vue'))
 import { healthSummary, healthLabel, qualityNext, type HealthSummary } from '../api/health'
@@ -1330,6 +1331,7 @@ function quotaWindowTooltip(item: QuotaWindowItem): string {
 const health = ref<HealthSummary>()
 const qualityName = ref('')
 const reauthorize = ref<CodexKeeperAccount>()
+const vaultImportOpen = ref(false)
 const alertsOpen = ref(false)
 let healthLastRead = 0
 let healthRequest = 0
@@ -2730,6 +2732,7 @@ onBeforeUnmount(() => {
   <section class="page account-status-page">
     <template v-if="canManageAccounts">
       <CodexReauthorize v-if="reauthorize" :account="reauthorize" @close="reauthorize = undefined" @changed="loadAccounts" />
+      <CodexLoginVaultImport v-if="vaultImportOpen" :vault-configured="health?.vault_configured ?? false" @close="vaultImportOpen = false" @changed="loadHealth(true)" />
       <CodexQuality v-if="qualityName" :name="qualityName" :dry-run="health?.dry_run ?? true" @close="qualityName = ''" @changed="loadAccounts" @refresh="loadHealth(true)" />
       <CodexAlerts v-if="alertsOpen" @close="alertsOpen = false" @inspect="inspectAlert" @changed="loadHealth(true)" />
     </template>
@@ -2745,6 +2748,9 @@ onBeforeUnmount(() => {
         <Button v-if="canManageAccounts" variant="outline" @click="alertsOpen = true">
           <Bell data-icon="inline-start" />{{ t('告警中心', 'Alerts') }}
           <Badge v-if="health?.unread" variant="destructive">{{ health.unread }}</Badge>
+        </Button>
+        <Button v-if="canManageAccounts" variant="outline" @click="vaultImportOpen = true">
+          <KeyRound data-icon="inline-start" />{{ t('登录凭据', 'Login Vault') }}
         </Button>
         <Button v-if="canManageAccounts" variant="outline" @click="openCodexOAuthDialog">
           <LogIn data-icon="inline-start" />

@@ -273,3 +273,154 @@ test.describe('Model quality scheduling', () => {
     expect(errors).toEqual([])
   })
 })
+
+test('Codex login vault binding, offline TOTP helper, and batch import', async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem('cpa-helper-language', 'zh'))
+  await page.clock.setFixedTime(new Date(59_000))
+  const rfcSecret = 'GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ'
+  const account = {
+    name: 'codex-vault.json',
+    provider: 'codex',
+    email: 'vault@example.invalid',
+    auth_index: 'idx-vault',
+    account_type: 'plus',
+    runtime_only: false,
+    disabled: true,
+    priority: 7,
+    primary_used_percent: 10,
+    secondary_used_percent: 20,
+    primary_window_seconds: 18000,
+    secondary_window_seconds: 604800,
+  }
+  let vaultConfigured = true
+  let savedView: Record<string, unknown> = {
+    vault_configured: true,
+    configured: false,
+    has_password: false,
+    has_totp: false,
+  }
+  let batchSubmitted = false
+  const errors: string[] = []
+  page.on('pageerror', (e) => errors.push(e.message))
+
+  await page.route('**/api/**', async (route) => {
+    const req = route.request()
+    const path = new URL(req.url()).pathname
+    if (!path.startsWith('/api/')) return route.continue()
+    let data: unknown = {}
+    if (path === '/api/auth/me')
+      data = {
+        id: 1,
+        username: 'admin',
+        nickname: 'Admin',
+        email: '',
+        avatar: '',
+        created_at: new Date().toISOString(),
+        cas_bound: false,
+        can_change_password: true,
+        is_admin: true,
+        must_change_password: false,
+        can_view_account_status: true,
+        can_view_usage_history: true,
+      }
+    if (path === '/api/codex-keeper/accounts')
+      data = { items: [account], priority_rules: [], degraded: false }
+    if (path === '/api/codex-keeper/status')
+      data = { running: false, daemon_running: false, running_modes: [], logs: [], stats: {} }
+    if (path === '/api/codex-keeper/health')
+      data = {
+        accounts: {
+          [account.name]: {
+            name: account.name,
+            scope: 'scope-vault',
+            state: { auth: 'required', saved: true, base: 7, incidents: {} },
+            policy: { enabled: false, models: [], fingerprint: true, ability: true, minutes: 360, pass: 60, drop: 40, confidence: 75, cap: -2, version: 0 },
+            next_due: 0,
+          },
+        },
+        unread: 0,
+        dry_run: false,
+        collector: true,
+        vault_configured: vaultConfigured,
+        login_credentials: savedView.configured ? { [account.name]: true } : {},
+      }
+    if (path.endsWith('/login-credential/password') && req.method() === 'POST') {
+      data = { password: 'synth-password-123' }
+    } else if (path.endsWith('/login-credential')) {
+      if (req.method() === 'PUT') {
+        const body = req.postDataJSON()
+        expect(body.email).toBe('vault@example.invalid')
+        expect(body.password).toBe('synth-password-123')
+        expect(body.totp_secret).toBe(rfcSecret)
+        expect(body.twofa_url).toBe('https://2fa.run/example')
+        savedView = {
+          vault_configured: vaultConfigured,
+          configured: true,
+          email: 'vault@example.invalid',
+          email_masked: 'v***@example.invalid',
+          has_password: true,
+          has_totp: true,
+          has_twofa_url: true,
+          twofa_url: 'https://2fa.run/example',
+          totp: { code: '287082', period: 30, remaining_seconds: 1, expires_at: 60_000 },
+        }
+      } else if (req.method() === 'DELETE') {
+        savedView = { vault_configured: vaultConfigured, configured: false, has_password: false, has_totp: false }
+      }
+      data = { ...savedView, vault_configured: vaultConfigured }
+    }
+    if (path === '/api/codex-keeper/login-credentials/batch' && req.method() === 'POST') {
+      batchSubmitted = true
+      data = {
+        saved_count: 1,
+        matched: [{ line: 1, email: 'vault@example.invalid', auth_name: account.name }],
+        unmatched: [{ line: 2, email: 'missing@example.invalid' }],
+        ambiguous: [],
+        invalid: [{ line: 3, reason: '格式应为 账号----密码 或 账号----密码----2FA' }],
+      }
+    }
+    await route.fulfill({ json: data })
+  })
+
+  await page.goto('/admin/credential-mgmt')
+  const button = (name: string) => page.getByRole('button', { name, exact: true })
+
+  // 1. Bind encrypted credential via quick paste + online 2FA URL and verify TOTP + link + password reveal
+  await button('待重授权').click()
+  await button('绑定凭据 / 算码').click()
+  await page.locator('#vault-quick-line').fill(`vault@example.invalid----synth-password-123----${rfcSecret}`)
+  await button('解析').click()
+  await page.locator('#vault-twofa-url').fill('https://2fa.run/example')
+  await button('加密保存').click()
+  await expect(page.getByText('287 082')).toBeVisible()
+  await expect(page.getByRole('link', { name: '打开 2FA 网站' })).toHaveAttribute('href', 'https://2fa.run/example')
+  await button('显示密码').click()
+  await expect(page.getByText('synth-password-123')).toBeVisible()
+  await button('隐藏密码').click()
+  await expect(page.getByText('synth-password-123')).toBeHidden()
+  await button('取消').click()
+
+  // 2. Temporary offline mode with quick-pasted online 2FA URL
+  vaultConfigured = false
+  savedView = { vault_configured: false, configured: false, has_password: false, has_totp: false }
+  await button('待重授权').click()
+  await button('绑定凭据 / 算码').click()
+  await page.locator('#vault-quick-line').fill('temp@example.invalid----temp-pass----https://2fa.run/temp')
+  await button('解析').click()
+  await button('本次临时算码').click()
+  await expect(page.getByText('临时内存（关闭即清空）')).toBeVisible()
+  await expect(page.getByRole('link', { name: '打开 2FA 网站' })).toHaveAttribute('href', 'https://2fa.run/temp')
+  await button('取消').click()
+
+  // 3. Batch import dialog
+  vaultConfigured = true
+  await button('重新加载').click()
+  await button('登录凭据').click()
+  await page.getByRole('dialog').locator('textarea').fill(`vault@example.invalid----pw----${rfcSecret}\nmissing@example.invalid----pw\nbadline`)
+  await button('匹配并加密保存').click()
+  await expect.poll(() => batchSubmitted).toBe(true)
+  await expect(page.getByText('已匹配保存 1')).toBeVisible()
+  await expect(page.getByText('未找到凭证 1')).toBeVisible()
+  await expect(page.getByText('格式无效 1')).toBeVisible()
+  expect(errors).toEqual([])
+})

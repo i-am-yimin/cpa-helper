@@ -987,6 +987,10 @@ func (a *App) handleCodexKeeper(w http.ResponseWriter, r *http.Request) error {
 		return forbiddenError("需要管理员权限")
 	}
 	switch {
+	case len(parts) == 2 && parts[0] == "login-credentials" && parts[1] == "batch":
+		return a.handleCodexLoginCredentialBatch(w, r)
+	case len(parts) >= 3 && parts[0] == "accounts" && parts[2] == "login-credential":
+		return a.handleCodexLoginCredential(w, r, parts[1], parts[3:])
 	case parts[0] == "health" || len(parts) >= 3 && parts[0] == "accounts" && (parts[2] == "quality-policy" || parts[2] == "quality-runs" || parts[2] == "reauthorize"):
 		return a.healthAPI(w, r, user, parts)
 	case len(parts) == 3 && parts[0] == "accounts" && parts[2] == "priority-default":
@@ -5126,6 +5130,9 @@ func (a *App) deleteKeeperAccount(ctx context.Context, authName string) error {
 	_, err = a.db.ExecContext(ctx, `DELETE FROM codex_keeper_auth_states WHERE auth_name = ?`, authName)
 	if err == nil {
 		if _, err = a.db.ExecContext(ctx, "DELETE FROM codex_health WHERE auth_name=?", authName); err != nil {
+			return err
+		}
+		if _, err = a.db.ExecContext(ctx, "DELETE FROM codex_login_credentials WHERE auth_name=?", authName); err != nil {
 			return err
 		}
 		a.health.sessions.Delete(authName)

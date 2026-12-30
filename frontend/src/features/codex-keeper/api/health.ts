@@ -44,6 +44,44 @@ export interface HealthSummary {
   dry_run: boolean
   collector: boolean
   unread: number
+  vault_configured?: boolean
+  login_credentials?: Record<string, boolean>
+}
+export interface CodexTotpCode {
+  code: string
+  period: number
+  remaining_seconds: number
+  expires_at: number
+}
+export interface CodexLoginCredentialView {
+  vault_configured: boolean
+  configured: boolean
+  email?: string
+  email_masked?: string
+  has_password: boolean
+  has_totp: boolean
+  has_twofa_url?: boolean
+  twofa_url?: string
+  updated_at?: number
+  totp?: CodexTotpCode
+  decrypt_error?: string
+}
+export interface CodexLoginCredentialSavePayload {
+  raw_line?: string
+  email?: string
+  password?: string
+  totp_secret?: string
+  twofa_url?: string
+  clear_password?: boolean
+  clear_totp?: boolean
+  clear_twofa_url?: boolean
+}
+export interface CodexLoginBatchImportResult {
+  saved_count: number
+  matched: { line: number; email: string; auth_name: string }[]
+  unmatched: { line: number; email: string }[]
+  ambiguous: { line: number; email: string; auth_names: string[] }[]
+  invalid: { line: number; reason: string }[]
 }
 export interface QualityRun {
   run_id: string
@@ -96,6 +134,16 @@ export function accountPath(name: string) {
 }
 export const healthSummary = () => apiClient.get<HealthSummary>('/codex-keeper/health')
 export const getAlerts = () => apiClient.get<AlertFeed>('/alerts')
+export const getCodexLoginCredential = (name: string) =>
+  apiClient.get<CodexLoginCredentialView>(accountPath(name) + '/login-credential')
+export const saveCodexLoginCredential = (name: string, payload: CodexLoginCredentialSavePayload) =>
+  apiClient.put<CodexLoginCredentialView>(accountPath(name) + '/login-credential', payload)
+export const deleteCodexLoginCredential = (name: string) =>
+  apiClient.delete<{ status: string }>(accountPath(name) + '/login-credential')
+export const revealCodexLoginPassword = (name: string) =>
+  apiClient.post<{ password: string }>(accountPath(name) + '/login-credential/password')
+export const batchImportCodexLoginCredentials = (text: string) =>
+  apiClient.post<CodexLoginBatchImportResult>('/codex-keeper/login-credentials/batch', { text })
 export function alertMessage(e: unknown) {
   return e instanceof Error ? e.message : String(e)
 }

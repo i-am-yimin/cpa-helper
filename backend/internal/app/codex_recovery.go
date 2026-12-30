@@ -320,7 +320,20 @@ func (a *App) healthAPI(w http.ResponseWriter, r *http.Request, user *AuthUser, 
 		if err != nil {
 			return err
 		}
-		writeJSON(w, 200, map[string]any{"accounts": items, "unread": unread, "dry_run": cfg.CodexKeeper.DryRun, "collector": cfg.Collector.Enabled, "defaults": defaultQualityPolicy()})
+		_, vaultConfigured := loginVaultKey()
+		boundCredentials, err := a.boundCodexLoginCredentials(ctx)
+		if err != nil {
+			return err
+		}
+		writeJSON(w, 200, map[string]any{
+			"accounts":          items,
+			"unread":            unread,
+			"dry_run":           cfg.CodexKeeper.DryRun,
+			"collector":         cfg.Collector.Enabled,
+			"defaults":          defaultQualityPolicy(),
+			"vault_configured":  vaultConfigured,
+			"login_credentials": boundCredentials,
+		})
 		return nil
 	}
 	name, err := keeperAccountNameFromPath(parts[1])

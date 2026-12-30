@@ -38,6 +38,7 @@ services:
       CPA_HELPER_ADDR: ":18317"
       CPA_HELPER_DATA_DIR: /app/data
       CPA_HELPER_SCHEDULER_SNAPSHOT: /app/data/scheduler/group-scheduler.json
+      CPA_HELPER_LOGIN_VAULT_KEY: ${CPA_HELPER_LOGIN_VAULT_KEY:-}
     extra_hosts:
       # Preserve verified HTTPS names while keeping IdP back-channel requests
       # on the existing local CAS reverse proxy instead of the public CDN.

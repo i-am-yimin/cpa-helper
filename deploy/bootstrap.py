@@ -24,6 +24,25 @@ def request(opener, method, path, payload=None):
         return json.load(response)
 
 
+def ensure_login_vault_key(secret_path, value, env_path):
+    if not value.get('login_vault_key'):
+        value['login_vault_key'] = secrets.token_urlsafe(36)
+        temporary = secret_path.with_suffix('.tmp')
+        with temporary.open('w') as handle:
+            json.dump(value, handle, indent=2)
+        os.chmod(str(temporary), 0o600)
+        os.replace(str(temporary), str(secret_path))
+    if env_path.exists():
+        lines = env_path.read_text().splitlines()
+        if not any(line.startswith('CPA_HELPER_LOGIN_VAULT_KEY=') for line in lines):
+            lines.append('CPA_HELPER_LOGIN_VAULT_KEY=' + value['login_vault_key'])
+            temporary_env = env_path.with_suffix('.tmp')
+            with temporary_env.open('w') as handle:
+                handle.write('\n'.join(lines) + '\n')
+            os.chmod(str(temporary_env), 0o600)
+            os.replace(str(temporary_env), str(env_path))
+
+
 def prepare():
     os.umask(0o077)
     for name in ('core', 'auths', 'logs', 'helper', 'secrets'):
@@ -36,6 +55,7 @@ def prepare():
             json.dump(value, handle, indent=2)
         os.chmod(str(SECRET), 0o600)
     value = json.loads(SECRET.read_text())
+    ensure_login_vault_key(SECRET, value, Path(__file__).resolve().parent.parent / '.env')
     config = ROOT / 'core' / 'config.yaml'
     if not config.exists():
         # JSON-quoted secrets are valid YAML scalars. No YAML dependency is needed.
