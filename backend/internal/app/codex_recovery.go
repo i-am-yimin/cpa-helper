@@ -380,7 +380,7 @@ func (a *App) healthAPI(w http.ResponseWriter, r *http.Request, user *AuthUser, 
 	if err = requireMethod(r, "PUT"); err != nil {
 		return err
 	}
-	var p qualityPolicy
+	p := defaultQualityPolicy()
 	if decodeJSON(r, &p) != nil {
 		return validationError("无效的巡检配置")
 	}

@@ -32,24 +32,28 @@ type healthRuntime struct {
 }
 
 type qualityPolicy struct {
-	Enabled     bool     `json:"enabled"`
-	Models      []string `json:"models"`
-	Fingerprint bool     `json:"fingerprint"`
-	Ability     bool     `json:"ability"`
-	Minutes     int      `json:"minutes"`
-	Confidence  int      `json:"confidence"`
-	Pass        int      `json:"pass"`
-	Drop        int      `json:"drop"`
-	Cap         int      `json:"cap"`
-	Version     int64    `json:"version"`
+	Enabled      bool     `json:"enabled"`
+	Models       []string `json:"models"`
+	Fingerprint  bool     `json:"fingerprint"`
+	Ability      bool     `json:"ability"`
+	Minutes      int      `json:"minutes"`
+	RetryMinutes int      `json:"retry_minutes"`
+	Confidence   int      `json:"confidence"`
+	Pass         int      `json:"pass"`
+	Drop         int      `json:"drop"`
+	Cap          int      `json:"cap"`
+	Version      int64    `json:"version"`
 }
 
 func defaultQualityPolicy() qualityPolicy {
-	return qualityPolicy{Models: []string{}, Fingerprint: true, Ability: true, Minutes: 360, Confidence: 75, Pass: 60, Drop: 40, Cap: -2}
+	return qualityPolicy{Models: []string{}, Fingerprint: true, Ability: true, Minutes: 360, RetryMinutes: 10, Confidence: 75, Pass: 60, Drop: 40, Cap: -2}
 }
 func (p qualityPolicy) validate() error {
 	if p.Minutes < 1 || p.Minutes > 43200 || p.Confidence < 1 || p.Confidence > 100 || p.Pass < 0 || p.Pass > 100 || p.Drop < 1 || p.Drop > 100 {
 		return validationError("请输入有效周期（1–43200 分钟）和检测阈值")
+	}
+	if p.RetryMinutes < 0 || p.RetryMinutes > 43200 {
+		return validationError("请输入有效异常重试间隔（0–43200 分钟，0 表示关闭主动重试）")
 	}
 	if err := validateCodexManualPriority(p.Cap); err != nil {
 		return err
@@ -196,6 +200,7 @@ func scanHealth(row healthScanner, extra ...any) (*codexHealth, error) {
 	if err := row.Scan(append([]any{&h.Name, &h.Scope, &p, &s, &h.Next, &h.Pending}, extra...)...); err != nil {
 		return nil, err
 	}
+	h.Policy = defaultQualityPolicy()
 	if err := json.Unmarshal([]byte(p), &h.Policy); err != nil {
 		return nil, err
 	}

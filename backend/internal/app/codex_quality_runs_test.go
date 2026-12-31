@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"cpa-helper/backend/migrations"
+	lmfpd "github.com/Ikaleio/dubias/sdk/go"
 	"github.com/google/uuid"
 	"github.com/pressly/goose/v3"
 )
@@ -70,6 +71,7 @@ func testQualityObservation(t *testing.T, postgres bool) {
 				}
 			} else {
 				p.Enabled = true
+				p.RetryMinutes = 0
 				before.Policy = p
 				before.Next = time.Now().Add(-time.Minute).UnixMilli()
 				before.State.Incidents["test-model/ability"] = healthIncident{Phase: "observing", History: []int{90, 100, 80}, Streak: 1}
@@ -146,6 +148,7 @@ func TestHealthQualitySchedule(t *testing.T) {
 		t.Fatal(err)
 	}
 	h.Policy.Enabled = true
+	h.Policy.RetryMinutes = 0
 	h.Policy.Fingerprint = false
 	h.Policy.Models = []string{"test-model"}
 	slot := time.Now().Add(-3 * time.Minute).UnixMilli()
@@ -469,5 +472,186 @@ func TestHealthManualGuards(t *testing.T) {
 	if err != nil || got == nil || got.LastCheck == nil || got.LastCheck.Calls != 5 || got.LastCheck.Status != "healthy" ||
 		got.Next != h.Next || !reflect.DeepEqual(got.Policy, h.Policy) {
 		t.Fatalf("manual draft or schedule was not isolated: %+v %v", got, err)
+	}
+}
+
+func TestHealthActiveRetrySchedule(t *testing.T) {
+	a, cfg, m := healthFixture(t)
+	ctx := context.Background()
+	h, err := a.targetHealth(ctx, cfg, m.read())
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.Policy.Enabled = true
+	h.Policy.Minutes = 360
+	h.Policy.RetryMinutes = 10
+	h.Policy.Models = []string{"test-model"}
+	period := int64(h.Policy.Minutes) * 60000
+	slot := time.Now().Add(-time.Minute).UnixMilli()
+	h.Next = slot + period
+	if err = a.saveHealth(ctx, h); err != nil {
+		t.Fatal(err)
+	}
+
+	runFinish := func(id string, started int64, status, reason string) int64 {
+		t.Helper()
+		hCur, e := a.storedHealth(ctx, healthName)
+		if e != nil || hCur == nil {
+			t.Fatalf("storedHealth failed: %v %v", hCur, e)
+		}
+		hCur.Next = slot + period
+		if e = a.saveHealth(ctx, hCur); e != nil {
+			t.Fatal(e)
+		}
+		j := &qualityJob{
+			h:     hCur,
+			cycle: started,
+			run:   qualityRun{ID: id, Source: "scheduled", Started: started, Status: status, Reason: reason},
+		}
+		if _, e = a.db.ExecContext(ctx, `INSERT INTO codex_quality_runs(id,scope,auth_name,cycle,source,started_at,status)
+ VALUES(?,?,?,?,?,?,'running')`, id, hCur.Scope, hCur.Name, started, "scheduled", started); e != nil {
+			t.Fatal(e)
+		}
+		before := time.Now().UnixMilli()
+		if e = a.finishQuality(ctx, j, nil); e != nil {
+			t.Fatal(e)
+		}
+		_ = before
+		after, e := a.storedHealth(ctx, healthName)
+		if e != nil || after == nil {
+			t.Fatalf("after storedHealth failed: %v %v", after, e)
+		}
+		return after.Next
+	}
+
+	now := time.Now().UnixMilli()
+	// 1st degraded -> retry in 10 min
+	next1 := runFinish("r1", now-5000, "degraded", "")
+	if next1 >= slot+period || next1 < now+9*60000 || next1 > now+11*60000 {
+		t.Fatalf("expected ~10m retry after 1st degraded, got delta=%dms", next1-now)
+	}
+	// 2nd consecutive degraded -> exponential backoff to 20 min
+	next2 := runFinish("r2", now-4000, "degraded", "")
+	if next2 < now+19*60000 || next2 > now+21*60000 {
+		t.Fatalf("expected ~20m retry after 2nd degraded, got delta=%dms", next2-now)
+	}
+	// observing resets delay back to base 10 min for fast 2/2 recovery
+	next3 := runFinish("r3", now-3000, "observing", "")
+	if next3 < now+9*60000 || next3 > now+11*60000 {
+		t.Fatalf("expected ~10m retry on observing, got delta=%dms", next3-now)
+	}
+	// unknown with unsupported does NOT actively retry
+	next4 := runFinish("r4", now-2000, "unknown", "unsupported")
+	if next4 != slot+period {
+		t.Fatalf("unsupported unknown should keep normal slot, got %d want %d", next4, slot+period)
+	}
+	// skipped does NOT actively retry
+	next5 := runFinish("r5", now-1500, "skipped", "disabled")
+	if next5 != slot+period {
+		t.Fatalf("skipped should keep normal slot, got %d want %d", next5, slot+period)
+	}
+	// healthy breaks streak and keeps normal slot
+	next6 := runFinish("r6", now-1000, "healthy", "")
+	if next6 != slot+period {
+		t.Fatalf("healthy should keep normal slot, got %d want %d", next6, slot+period)
+	}
+	// unknown with network actively retries at base 10m (streak reset by healthy)
+	next7 := runFinish("r7", now-500, "unknown", "network")
+	if next7 < now+9*60000 || next7 > now+11*60000 {
+		t.Fatalf("expected ~10m retry on network unknown after healthy, got delta=%dms", next7-now)
+	}
+	// RetryMinutes=0 disables active retry
+	hZero, _ := a.storedHealth(ctx, healthName)
+	hZero.Policy.RetryMinutes = 0
+	if err = a.saveHealth(ctx, hZero); err != nil {
+		t.Fatal(err)
+	}
+	next8 := runFinish("r8", now-100, "degraded", "")
+	if next8 != slot+period {
+		t.Fatalf("RetryMinutes=0 should keep normal slot, got %d want %d", next8, slot+period)
+	}
+}
+
+func TestHealthAnomalyDiagnosticDetails(t *testing.T) {
+	p := defaultQualityPolicy()
+	p.Confidence = 75
+	p100, p0 := 1.0, 0.0
+	badAnalysis := &lmfpd.Analysis{
+		Decision:    "scored",
+		Prediction:  "gpt-5.6-luna",
+		UsedOutputs: 3,
+		Probability: &p100,
+		Results: []lmfpd.AnalysisResult{
+			{Model: "gpt-5.6-luna", Score: 0.99, Probability: &p100},
+			{Model: "m1", Score: 0.5, Probability: &p0},
+			{Model: "m2", Score: 0.4, Probability: &p0},
+			{Model: "m3", Score: 0.3, Probability: &p0},
+			{Model: "m4", Score: 0.2, Probability: &p0},
+			{Model: "gpt-6.3-astra", Score: 0.1, Probability: &p0},
+		},
+		Sequence: &lmfpd.Sequence{ModelLike: true, Autocorrelation: 0.123, SmallStepShare: 0.456},
+	}
+	outputs := []lmfpd.Output{
+		{Text: strings.Repeat("12, ", 200), ExpectedCount: 300},
+		{Text: strings.Repeat("34, ", 200), ExpectedCount: 300},
+		{Text: strings.Repeat("56, ", 200), ExpectedCount: 300},
+	}
+	sBad := qualitySample{Kind: "fingerprint", Round: 1, Verdict: "unknown"}
+	rankQualityWithContext(&sBad, "gpt-6.3-astra", p, badAnalysis, outputs, []string{"gpt-6.3-astra-2026", "gpt-5.6-luna", ""})
+	if sBad.Verdict != "bad" {
+		t.Fatalf("expected bad verdict, got %+v", sBad)
+	}
+	for _, want := range []string{"gpt-6.3-astra", "gpt-5.6-luna", "期望模型排名: #6", "上游返回 model: #1=gpt-6.3-astra-2026, #2=gpt-5.6-luna", "挑战 #1：有效数字 200/300"} {
+		if !strings.Contains(sBad.Detail, want) {
+			t.Fatalf("bad fingerprint detail missing %q:\n%s", want, sBad.Detail)
+		}
+	}
+
+	// insufficient sample reports true parsed count and unredacted raw reply
+	insOutputs := []lmfpd.Output{
+		{Text: strings.Repeat("12, ", 200), ExpectedCount: 300},
+		{Text: strings.Repeat("34, ", 200), ExpectedCount: 300},
+		{Text: "Sorry, I cannot generate 300 random numbers right now.", ExpectedCount: 300},
+	}
+	insAnalysis := &lmfpd.Analysis{
+		Decision:    "unscorable",
+		UsedOutputs: 2,
+		Evidence:    lmfpd.Evidence{Reason: "Received 2/3 valid samples."},
+	}
+	sIns := qualitySample{Kind: "fingerprint", Round: 3, Verdict: "unknown"}
+	rankQualityWithContext(&sIns, "gpt-6.3-astra", p, insAnalysis, insOutputs, nil)
+	if sIns.Reason != "insufficient" || !strings.Contains(sIns.Detail, "有效数字 1/300") || !strings.Contains(sIns.Detail, "Sorry, I cannot generate 300 random numbers right now.") {
+		t.Fatalf("unexpected insufficient detail: %+v", sIns)
+	}
+
+	// qualityRun.include does not let round-3 insufficient mask a degraded run
+	run := &qualityRun{Status: "running"}
+	run.include(&qualityReport{
+		Calls:   9,
+		Outcome: map[string]string{"fingerprint": "degraded", "ability": "healthy"},
+		Samples: []qualitySample{
+			{Kind: "fingerprint", Round: 1, Verdict: "bad"},
+			{Kind: "fingerprint", Round: 2, Verdict: "bad"},
+			{Kind: "fingerprint", Round: 3, Verdict: "unknown", Reason: "insufficient"},
+		},
+	})
+	if run.Status != "degraded" || run.Reason != "" {
+		t.Fatalf("expected degraded with empty reason, got %+v", run)
+	}
+
+	// Ability bad verdict records score/threshold and failed Q&As
+	a, cfg, m := healthFixture(t)
+	ctx := context.Background()
+	h, err := a.targetHealth(ctx, cfg, m.read())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.db.ExecContext(ctx, `INSERT INTO codex_checks(scope,model,cycle,started_at) VALUES(?,?,1,1)`, h.Scope, "test-model"); err != nil {
+		t.Fatal(err)
+	}
+	q := &qualityProbe{app: a, cfg: cfg, h: h, cycle: 1, report: &qualityReport{Model: "test-model"}, job: &qualityJob{run: qualityRun{Source: "manual"}}}
+	sAb := q.sample(ctx, "ability", 1, healthIncident{})
+	if sAb.Verdict != "bad" || !strings.Contains(sAb.Detail, "得分 0/100（及格线 60）") || !strings.Contains(sAb.Detail, "Q1: 期望=") || !strings.Contains(sAb.Detail, "实际=incorrect") {
+		t.Fatalf("unexpected ability bad detail: %+v", sAb)
 	}
 }

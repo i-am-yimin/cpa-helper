@@ -282,8 +282,8 @@ func TestHealthQualityCycleAndBudget(t *testing.T) {
 	}
 	var calls int
 	var report string
-	if e = a.db.QueryRowContext(ctx, "SELECT calls,report FROM codex_checks").Scan(&calls, &report); e != nil || calls != 15 || strings.Contains(report, "incorrect") || !strings.Contains(report, `"tokens":135`) {
-		t.Fatalf("usage or raw output: %d %s %v", calls, report, e)
+	if e = a.db.QueryRowContext(ctx, "SELECT calls,report FROM codex_checks").Scan(&calls, &report); e != nil || calls != 15 || !strings.Contains(report, `"detail":`) || !strings.Contains(report, "得分 0/100") || !strings.Contains(report, "实际=incorrect") || !strings.Contains(report, `"tokens":135`) {
+		t.Fatalf("usage or anomaly detail: %d %s %v", calls, report, e)
 	}
 	if _, e = a.db.ExecContext(ctx, "UPDATE codex_checks SET calls=24,finished_at=0"); e != nil {
 		t.Fatal(e)
@@ -317,7 +317,7 @@ func TestHealthQualityCycleAndBudget(t *testing.T) {
 
 func TestHealthScoring(t *testing.T) {
 	p := defaultQualityPolicy()
-	if p.Enabled || p.validate() != nil || p.Cap != -2 || p.Minutes != 360 {
+	if p.Enabled || p.validate() != nil || p.Cap != -2 || p.Minutes != 360 || p.RetryMinutes != 10 {
 		t.Fatal("incorrect defaults")
 	}
 	base := qualityBaseline([]int{20, 100, 100, 80, 100, 100})

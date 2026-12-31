@@ -241,7 +241,7 @@ func (a *App) runManualQuality(w http.ResponseWriter, r *http.Request, cfg AppCo
 	}
 	p := req.Policy
 	p.Enabled = true
-	p.Minutes, p.Cap, p.Version = h.Policy.Minutes, h.Policy.Cap, h.Policy.Version
+	p.Minutes, p.RetryMinutes, p.Cap, p.Version = h.Policy.Minutes, h.Policy.RetryMinutes, h.Policy.Cap, h.Policy.Version
 	if err := p.validate(); err != nil {
 		return err
 	}
@@ -314,23 +314,80 @@ func (a *App) finishQuality(ctx context.Context, j *qualityJob, runErr error) er
 	} else if r.Status == "running" {
 		r.Status = "healthy"
 	}
+	finishedAt := time.Now().UnixMilli()
 	cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
 	_, err := a.db.ExecContext(cleanup, `UPDATE codex_quality_runs SET status=?,reason=?,finished_at=?,
  calls=(SELECT COALESCE(SUM(calls),0) FROM codex_checks WHERE scope=? AND cycle=?) WHERE id=?`,
-		r.Status, r.Reason, time.Now().UnixMilli(), j.h.Scope, j.cycle, r.ID)
+		r.Status, r.Reason, finishedAt, j.h.Scope, j.cycle, r.ID)
+	if err == nil && j.run.Source == "scheduled" && j.h != nil && j.h.Policy.Enabled && j.h.Policy.RetryMinutes > 0 && qualityShouldRetry(r.Status, r.Reason) {
+		streak := 1
+		rows, qErr := a.db.QueryContext(cleanup, `SELECT status FROM codex_quality_runs
+ WHERE scope=? AND source='scheduled' AND status NOT IN ('running','skipped')
+ ORDER BY started_at DESC, cycle DESC LIMIT 10`, j.h.Scope)
+		if qErr == nil {
+			streak = 0
+			for rows.Next() {
+				var st string
+				if sErr := rows.Scan(&st); sErr != nil {
+					break
+				}
+				if st == "healthy" {
+					break
+				}
+				streak++
+			}
+			rows.Close()
+			if streak < 1 {
+				streak = 1
+			}
+		}
+		if delay := qualityRetryDelay(j.h.Policy, r.Status, streak); delay > 0 {
+			retryAt := finishedAt + delay.Milliseconds()
+			if j.h.Next <= 0 || retryAt < j.h.Next {
+				if res, uErr := a.db.ExecContext(cleanup, `UPDATE codex_health SET next_due=? WHERE auth_name=? AND scope=? AND next_due=?`,
+					retryAt, j.h.Name, j.h.Scope, j.h.Next); uErr == nil {
+					if n, _ := res.RowsAffected(); n == 1 {
+						j.h.Next = retryAt
+					}
+				}
+			}
+		}
+	}
 	return errors.Join(runErr, err)
 }
 
+func qualityShouldRetry(status, reason string) bool {
+	switch status {
+	case "observing", "degraded", "pending", "interrupted":
+		return true
+	case "unknown":
+		return reason != "unsupported" && reason != "model_unavailable"
+	case "failed":
+		return reason != "stopped" && reason != "unavailable" && reason != "management_401"
+	default:
+		return false
+	}
+}
+
+func qualityRetryDelay(p qualityPolicy, status string, streak int) time.Duration {
+	if p.RetryMinutes <= 0 || p.Minutes <= 0 {
+		return 0
+	}
+	base := min(p.RetryMinutes, p.Minutes)
+	if status == "observing" || status == "interrupted" || streak <= 1 {
+		return time.Duration(base) * time.Minute
+	}
+	maxCap := min(max(base, 120), p.Minutes)
+	delay := base
+	for i := 1; i < streak && delay < maxCap; i++ {
+		delay *= 2
+	}
+	delay = min(delay, maxCap)
+	return time.Duration(delay) * time.Minute
+}
+
 func (r *qualityRun) include(report *qualityReport) {
-	if report.Reason != "" {
-		r.Reason = report.Reason
-	}
-	for _, s := range report.Samples {
-		if s.Reason != "" {
-			r.Reason = s.Reason
-		}
-	}
 	// A job may cover multiple checks and models. Aggregate deterministically
 	// without turning a pending review into a confirmed degradation.
 	severity := map[string]int{"healthy": 1, "observing": 2, "unknown": 3, "pending": 4, "degraded": 5}
@@ -341,6 +398,17 @@ func (r *qualityRun) include(report *qualityReport) {
 	}
 	if report.Calls == 0 && severity[r.Status] < severity["unknown"] {
 		r.Status = "unknown"
+	}
+	if report.Reason != "" {
+		r.Reason = report.Reason
+	} else if r.Status == "degraded" || r.Status == "healthy" {
+		r.Reason = ""
+	} else {
+		for _, s := range report.Samples {
+			if s.Reason != "" {
+				r.Reason = s.Reason
+			}
+		}
 	}
 }
 

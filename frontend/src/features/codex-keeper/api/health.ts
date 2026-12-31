@@ -6,6 +6,7 @@ export interface Policy {
   ability: boolean
   models: string[]
   minutes: number
+  retry_minutes?: number
   confidence: number
   pass: number
   drop: number

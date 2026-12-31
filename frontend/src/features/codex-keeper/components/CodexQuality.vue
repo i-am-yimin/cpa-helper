@@ -188,6 +188,7 @@ function runRecordKey(r: QualityRun): string {
 }
 function runPrimaryReason(r: QualityRun): string {
   if (r.reason) return r.reason
+  if (Object.values(r.outcome || {}).includes('degraded')) return ''
   return r.samples.find((s) => s.reason)?.reason || ''
 }
 function runReasonText(r: QualityRun): string {
@@ -292,7 +293,7 @@ async function load() {
       }),
     ])
     saved.value = data
-    policy.value = { ...data.policy, models: [...(data.policy.models || [])] }
+    policy.value = { ...data.policy, retry_minutes: data.policy.retry_minutes ?? 10, models: [...(data.policy.models || [])] }
     models.value = [...new Set([...available.models.map((m) => m.id), ...policy.value.models])]
   } catch (e) {
     error.value = alertMessage(e)
@@ -381,7 +382,7 @@ function useLatest(keepDraft: boolean) {
   saved.value = latest.value
   policy.value = keepDraft
     ? { ...policy.value, version: latest.value.policy.version }
-    : { ...latest.value.policy, models: [...latest.value.policy.models] }
+    : { ...latest.value.policy, retry_minutes: latest.value.policy.retry_minutes ?? 10, models: [...latest.value.policy.models] }
   latest.value = undefined
   error.value = ''
 }
@@ -440,7 +441,12 @@ onUnmounted(() => {
             <div class="text-muted-foreground">{{ t('下次定时巡检', 'Next scheduled check') }}</div>
             <template v-if="saved.policy.enabled && saved.next_due">
               <strong class="tabular-nums">{{ stamp(saved.next_due) }}</strong>
-              <span>{{ remaining }} · {{ t(`每 ${saved.policy.minutes} 分钟`, `Every ${saved.policy.minutes} min`) }}</span>
+              <span>
+                {{ remaining }} · {{ t(`每 ${saved.policy.minutes} 分钟`, `Every ${saved.policy.minutes} min`) }}
+                <template v-if="saved.policy.retry_minutes">
+                  · {{ t(`异常 ${saved.policy.retry_minutes} 分钟起重试`, `retry from ${saved.policy.retry_minutes} min on issue`) }}
+                </template>
+              </span>
             </template>
             <strong v-else>{{ t('定时巡检未开启', 'Schedule off') }}</strong>
           </div>
@@ -680,12 +686,17 @@ onUnmounted(() => {
 
                 <div
                   v-if="s.reason || s.detail"
-                  class="rounded-md border border-amber-500/25 bg-amber-500/10 px-2.5 py-1.5 text-amber-700 dark:text-amber-300"
+                  :class="[
+                    'rounded-md border px-2.5 py-1.5',
+                    s.verdict === 'bad'
+                      ? 'border-rose-500/25 bg-rose-500/10 text-rose-700 dark:text-rose-300'
+                      : 'border-amber-500/25 bg-amber-500/10 text-amber-700 dark:text-amber-300',
+                  ]"
                 >
-                  <div v-if="s.reason">{{ t('原因：', 'Reason: ') }}{{ label(s.reason) }}</div>
+                  <div>{{ s.reason ? t('原因：', 'Reason: ') + label(s.reason) : t('异常详情', 'Anomaly details') }}</div>
                   <pre
                     v-if="s.detail"
-                    class="mt-1.5 whitespace-pre-wrap break-all font-mono text-[11px] leading-relaxed text-foreground/90"
+                    class="mt-1.5 max-h-72 overflow-y-auto whitespace-pre-wrap break-all font-mono text-[11px] leading-relaxed text-foreground/90"
                   >{{ s.detail }}</pre>
                 </div>
               </div>
@@ -750,6 +761,15 @@ onUnmounted(() => {
             }}<Input v-model.number="policy.minutes" type="number" required min="1" max="43200" /></label>
             <label class="grid gap-1">{{ t('异常优先级上限', 'Priority cap')
             }}<Input v-model.number="policy.cap" type="number" required min="-1000000" max="1000000" /></label>
+            <label class="col-span-2 grid gap-1">{{ t('异常重试间隔（分钟）', 'Retry interval on issue (min)') }}
+              <Input v-model.number="policy.retry_minutes" type="number" required min="0" max="43200" />
+              <span class="text-xs font-normal text-muted-foreground">{{
+                t(
+                  '异常、无结论或恢复观察后将主动按此间隔起指数退避重试（上限 120 分钟或正常周期）；设为 0 表示关闭主动重试。',
+                  'Retries anomalies, inconclusive runs, and recovery checks using exponential backoff from this interval (capped at 120 min or the normal interval); set to 0 to disable.',
+                )
+              }}</span>
+            </label>
           </div>
           <div class="grid gap-3 rounded-xl border p-3">
             <label class="flex items-center justify-between font-medium">{{ t('模型匹配度', 'Model fingerprint') }}<Switch v-model="policy.fingerprint" /></label>
