@@ -1272,21 +1272,141 @@ function isTransientCredentialWarning(account: CodexKeeperAccount): boolean {
   return text.includes('service_unavailable_error') || text.includes('server_is_overloaded')
 }
 
+function extractQuotaObjectReasons(label: string, obj: Record<string, unknown> | null | undefined): string[] {
+  if (!obj || typeof obj !== 'object') return []
+  const out: string[] = []
+  const keys = ['reason', 'error', 'message', 'next_recover_at'] as const
+  const parts: string[] = []
+  for (const key of keys) {
+    const val = obj[key]
+    if (typeof val === 'string' && val.trim()) {
+      parts.push(`${key}=${val.trim()}`)
+    }
+  }
+  if (parts.length > 0) {
+    out.push(`${label}: ${parts.join(', ')}`)
+  }
+  return out
+}
+
+function accountUnavailableReasons(account: CodexKeeperAccount): string[] {
+  const reasons: string[] = []
+  const remoteStatus = account.status?.trim().toLowerCase() ?? ''
+  const unavailableStatuses = new Set(['error', 'failed', 'unavailable'])
+  let hasDetailMessage = false
+
+  if (account.unavailable || unavailableStatuses.has(remoteStatus)) {
+    const statusText = account.status?.trim() || 'unavailable'
+    reasons.push(
+      t(
+        `CPA 状态：${statusText}${account.unavailable ? ' (unavailable=true)' : ''}`,
+        `CPA status: ${statusText}${account.unavailable ? ' (unavailable=true)' : ''}`,
+      ),
+    )
+  }
+  if (account.status_message?.trim()) {
+    hasDetailMessage = true
+    reasons.push(t(`CPA 状态详情：${account.status_message.trim()}`, `CPA status_message: ${account.status_message.trim()}`))
+  }
+  if (account.last_error?.trim()) {
+    hasDetailMessage = true
+    reasons.push(t(`巡检报错：${account.last_error.trim()}`, `Inspection error: ${account.last_error.trim()}`))
+  }
+  if (account.cooldown_reason?.trim() || account.cooldown_until) {
+    hasDetailMessage = true
+    const until = account.cooldown_until ? formatDateTime(account.cooldown_until) : ''
+    const code = account.cooldown_status_code ? ` (HTTP ${account.cooldown_status_code})` : ''
+    const reason = account.cooldown_reason?.trim() || ''
+    reasons.push(
+      t(
+        `冷却${until && until !== '-' ? `至 ${until}` : '中'}：${reason}${code}`,
+        `Cooldown${until && until !== '-' ? ` until ${until}` : ''}: ${reason}${code}`,
+      ),
+    )
+  }
+  if (account.quota_policy?.credential_blocked) {
+    reasons.push(
+      t(
+        '本地额度策略标记凭证阻塞（需先修复并刷新凭证）',
+        'Local quota policy marked credential blocked (repair and refresh credential first)',
+      ),
+    )
+  }
+  if (account.quota_policy?.sync_error?.trim()) {
+    hasDetailMessage = true
+    reasons.push(
+      t(
+        `额度策略同步异常：${account.quota_policy.sync_error.trim()}`,
+        `Quota policy sync error: ${account.quota_policy.sync_error.trim()}`,
+      ),
+    )
+  }
+  const quotaReasons: string[] = [
+    ...extractQuotaObjectReasons(t('CPA 配额状态', 'CPA quota'), account.quota),
+    ...Object.entries(account.model_quotas ?? {}).flatMap(([model, value]) =>
+      value && typeof value === 'object' && !Array.isArray(value)
+        ? extractQuotaObjectReasons(t(`模型配额 ${model}`, `Model quota ${model}`), value as Record<string, unknown>)
+        : [],
+    ),
+  ]
+  if (quotaReasons.length > 0) {
+    hasDetailMessage = true
+    reasons.push(...quotaReasons)
+  }
+  if (account.unavailable && !hasDetailMessage) {
+    reasons.push(
+      t(
+        'CPA 标记 unavailable=true，但未返回具体 status_message（可点「巡检」刷新凭证状态，或检查 CPA 管理端日志）',
+        'CPA returned unavailable=true without a status_message (run Inspect to refresh or check CPA core logs)',
+      ),
+    )
+  }
+  return reasons
+}
+
+function healthRestrictionSummary(name: string): string {
+  const h = health.value?.accounts?.[name]
+  if (!h?.state?.saved) return ''
+  const phaseLabels: Record<string, string> = {
+    pending: t('待复核', 'Review pending'),
+    degraded: t('已确认异常', 'Degraded'),
+    checking: t('复测中', 'Retesting'),
+    observing: t('恢复观察', 'Observing'),
+  }
+  const parts: string[] = []
+  if (h.state.auth) {
+    parts.push(t('等待重新授权', 'Awaiting reauthorization'))
+  }
+  for (const [key, incident] of Object.entries(h.state.incidents ?? {})) {
+    if (phaseLabels[incident.phase]) {
+      const reasonText = incident.reason ? ` (${incident.reason})` : ''
+      parts.push(`${key}: ${phaseLabels[incident.phase]}${reasonText}`)
+    }
+  }
+  const baseText = `${t('基础', 'Base')} ${h.state.base ?? 0}`
+  const capText = `${t('当前上限', 'Cap')} ${h.policy.cap}`
+  if (parts.length > 0) {
+    return `${parts.join('；')} · ${capText} · ${baseText}`
+  }
+  return `${capText} · ${baseText}`
+}
+
 function accountStatusTags(account: CodexKeeperAccount) {
   const remoteStatus = account.status?.trim().toLowerCase()
   const statusMessage = account.status_message?.trim()
   const healthyStatuses = new Set(['active', 'ok', 'ready', 'healthy', 'success', 'available'])
   const unavailableStatuses = new Set(['error', 'failed', 'unavailable'])
+  const reasonTooltip = accountUnavailableReasons(account).join('\n') || undefined
   const issueTag = isTransientCredentialWarning(account)
-    ? { label: t('状态警告', 'Status Warning'), tone: 'is-warning' }
+    ? { label: t('状态警告', 'Status Warning'), tone: 'is-warning', title: reasonTooltip, clickable: true }
     : isQuotaExhaustedAccount(account)
-      ? { label: t('额度耗尽', 'Quota Exhausted'), tone: 'is-purple' }
+      ? { label: t('额度耗尽', 'Quota Exhausted'), tone: 'is-purple', title: reasonTooltip, clickable: true }
       : account.unavailable || (remoteStatus !== undefined && unavailableStatuses.has(remoteStatus))
-        ? { label: t('不可用', 'Unavailable'), tone: 'is-danger' }
+        ? { label: t('不可用', 'Unavailable'), tone: 'is-danger', title: reasonTooltip, clickable: true }
         : !account.disabled && remoteStatus && !healthyStatuses.has(remoteStatus)
-          ? { label: account.status ?? remoteStatus, tone: 'is-warning' }
+          ? { label: account.status ?? remoteStatus, tone: 'is-warning', title: reasonTooltip, clickable: true }
           : !account.disabled && statusMessage && !healthyStatuses.has(statusMessage.toLowerCase())
-            ? { label: t('状态警告', 'Status Warning'), tone: 'is-warning' }
+            ? { label: t('状态警告', 'Status Warning'), tone: 'is-warning', title: reasonTooltip, clickable: true }
             : null
 
   return [
@@ -1297,18 +1417,34 @@ function accountStatusTags(account: CodexKeeperAccount) {
     account.runtime_only
       ? { label: t('运行时', 'Runtime'), tone: 'is-type' }
       : null,
-    account.last_status_code === 401 ? { label: t('401报错', '401 Error'), tone: 'is-danger' } : null,
+    account.last_status_code === 401
+      ? { label: t('401报错', '401 Error'), tone: 'is-danger', title: reasonTooltip, clickable: true }
+      : null,
     account.disabled && account.quota_policy?.manual_disabled && account.quota_policy.paused
       ? { label: t('额度暂停', 'Quota paused'), tone: 'is-warning' } : null,
     issueTag,
-  ].filter((item): item is { label: string; tone: string } => item !== null)
+  ].filter((item): item is { label: string; tone: string; title?: string; clickable?: boolean } => item !== null)
 }
 
 function accountIdentityTitle(account: CodexKeeperAccount): string {
   const primary = credentialDisplayName(account)
   const statusTags = accountStatusTags(account)
   const statusLabel = statusTags.map((item) => item.label).join(' / ')
-  return `${primary}\n${account.name}\n${t('提供商', 'Provider')} ${credentialProviderLabel(account.provider)}\n${t('状态', 'Status')} ${statusLabel}`
+  const lines = [
+    primary,
+    account.name,
+    `${t('提供商', 'Provider')} ${credentialProviderLabel(account.provider)}`,
+    `${t('状态', 'Status')} ${statusLabel}`,
+  ]
+  const reasons = accountUnavailableReasons(account)
+  if (reasons.length > 0) {
+    lines.push(...reasons)
+  }
+  const restriction = canManageAccounts.value ? healthRestrictionSummary(account.name) : ''
+  if (restriction) {
+    lines.push(`${t('优先级限制', 'Priority cap')}: ${restriction}`)
+  }
+  return lines.join('\n')
 }
 
 function credentialDisplayName(account: CodexKeeperAccount): string {
@@ -3088,7 +3224,14 @@ onBeforeUnmount(() => {
                             · {{ qualityNext(health.accounts[row.name], t, relativeTimeNow) }}
                           </span>
                         </button>
-                        <span v-for="tag in accountStatusTags(row)" :key="tag.label" class="account-table-chip" :class="tag.tone">
+                        <span
+                          v-for="tag in accountStatusTags(row)"
+                          :key="tag.label"
+                          class="account-table-chip"
+                          :class="[tag.tone, tag.clickable ? 'cursor-pointer hover:underline' : '']"
+                          :title="tag.title"
+                          @click.stop="tag.clickable && openDetail(row)"
+                        >
                           {{ tag.label }}
                         </span>
                       </span>
@@ -3102,7 +3245,11 @@ onBeforeUnmount(() => {
                   </TableCell>
                   <TableCell>
                     <span class="account-table-chip is-priority" :title="t(`优先级 ${formatInteger(accountPriority(row))}`, `Priority ${formatInteger(accountPriority(row))}`)">{{ formatInteger(accountPriority(row)) }}</span>
-                    <small v-if="canManageAccounts && health?.accounts?.[row.name]?.state.saved" class="block text-muted-foreground">{{ t('基础', 'Base') }} {{ health.accounts[row.name]?.state.base ?? 0 }}</small>
+                    <small
+                      v-if="canManageAccounts && health?.accounts?.[row.name]?.state.saved"
+                      class="block text-muted-foreground"
+                      :title="healthRestrictionSummary(row.name) || undefined"
+                    >{{ t('基础', 'Base') }} {{ health.accounts[row.name]?.state.base ?? 0 }}</small>
                   </TableCell>
                   <TableCell v-if="isAntigravityCredential(row)" :colspan="2">
                     <AntigravityQuotaPanel :quota="antigravityQuotas[row.name]" :loading="loadingAntigravityQuotas.has(row.name)" :disabled="row.disabled" :can-refresh="canManageAccounts" @refresh="refreshAccount(row)" />
@@ -3242,6 +3389,32 @@ onBeforeUnmount(() => {
           <SheetDescription>{{ selectedAccount?.email ?? selectedAccount?.name ?? '-' }}</SheetDescription>
         </SheetHeader>
         <div class="detail-drawer-body">
+          <div
+            v-if="selectedAccount && accountUnavailableReasons(selectedAccount).length > 0"
+            class="mb-3 rounded-lg border border-rose-500/30 bg-rose-500/10 p-3 text-xs text-rose-700 dark:text-rose-300"
+          >
+            <strong class="font-medium">{{ t('异常 / 不可用原因', 'Unavailable / Error Details') }}</strong>
+            <pre
+              v-for="(reason, idx) in accountUnavailableReasons(selectedAccount)"
+              :key="idx"
+              class="mt-1 whitespace-pre-wrap break-all font-mono text-xs leading-relaxed text-foreground/90"
+            >{{ reason }}</pre>
+          </div>
+          <div
+            v-if="selectedAccount && canManageAccounts && healthRestrictionSummary(selectedAccount.name)"
+            class="mb-3 rounded-lg border border-amber-500/30 bg-amber-500/10 p-3 text-xs text-amber-700 dark:text-amber-300"
+          >
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <strong class="font-medium">{{ t('优先级受限说明', 'Priority Cap Active') }}</strong>
+              <Button size="xs" variant="outline" @click="qualityName = selectedAccount.name">
+                {{ t('查看模型巡检', 'View Model Checks') }}
+              </Button>
+            </div>
+            <p class="mt-1 break-all text-foreground/90">{{ healthRestrictionSummary(selectedAccount.name) }}</p>
+            <p class="mt-1 text-muted-foreground">
+              {{ t('模型质量限制生效期间，手动修改优先级只会更新基础优先级，实际生效值仍会被上限压制；需等待连续 2 次正常巡检恢复，或在模型巡检中移除/关闭对应检测项。', 'While model quality restriction is active, manual priority changes only update the base priority; the effective priority stays capped until 2 consecutive healthy scheduled checks or the check is removed/disabled.') }}
+            </p>
+          </div>
           <dl v-if="selectedAccount" class="detail-list">
             <div class="detail-row"><dt>{{ t('凭证', 'Credential') }}</dt><dd>{{ selectedAccount.name }}</dd></div>
             <div class="detail-row"><dt>{{ t('邮箱', 'Email') }}</dt><dd>{{ selectedAccount.email ?? '-' }}</dd></div>
@@ -3253,6 +3426,17 @@ onBeforeUnmount(() => {
             <div v-if="selectedAccount.auth_index" class="detail-row"><dt>{{ t('认证索引', 'Auth Index') }}</dt><dd>{{ selectedAccount.auth_index }}</dd></div>
             <div class="detail-row"><dt>{{ t('启用状态', 'Enabled Status') }}</dt><dd>{{ accountStatusTags(selectedAccount).map(tag => tag.label).join(' / ') }}</dd></div>
             <div class="detail-row"><dt>{{ t('运行状态', 'Runtime Status') }}</dt><dd>{{ selectedAccount.status ?? '-' }}</dd></div>
+            <div v-if="selectedAccount.unavailable" class="detail-row"><dt>{{ t('CPA 可用性', 'CPA Availability') }}</dt><dd class="text-destructive">{{ t('不可用 (unavailable=true)', 'Unavailable (unavailable=true)') }}</dd></div>
+            <div v-if="selectedAccount.status_message?.trim()" class="detail-row"><dt>{{ t('CPA 状态详情', 'CPA Status Message') }}</dt><dd class="break-all font-mono text-xs">{{ selectedAccount.status_message }}</dd></div>
+            <div v-if="selectedAccount.last_error?.trim()" class="detail-row"><dt>{{ t('最近巡检报错', 'Last Inspection Error') }}</dt><dd class="break-all font-mono text-xs text-destructive">{{ selectedAccount.last_error }}</dd></div>
+            <div v-if="selectedAccount.cooldown_until || selectedAccount.cooldown_reason" class="detail-row">
+              <dt>{{ t('冷却状态', 'Cooldown') }}</dt>
+              <dd class="break-all text-xs">
+                {{ selectedAccount.cooldown_until ? formatDateTime(selectedAccount.cooldown_until) : t('冷却中', 'Cooling down') }}
+                <template v-if="selectedAccount.cooldown_reason?.trim()"> · {{ selectedAccount.cooldown_reason.trim() }}</template>
+                <template v-if="selectedAccount.cooldown_status_code"> (HTTP {{ selectedAccount.cooldown_status_code }})</template>
+              </dd>
+            </div>
             <div v-if="selectedAccount.success !== null" class="detail-row"><dt>{{ t('成功请求', 'Successful Requests') }}</dt><dd>{{ formatInteger(selectedAccount.success) }}</dd></div>
             <div v-if="selectedAccount.failed !== null" class="detail-row"><dt>{{ t('失败请求', 'Failed Requests') }}</dt><dd>{{ formatInteger(selectedAccount.failed) }}</dd></div>
             <div v-if="selectedAccount.weight !== null" class="detail-row"><dt>{{ t('调度权重', 'Routing Weight') }}</dt><dd>{{ selectedAccount.weight }}</dd></div>
@@ -3825,6 +4009,21 @@ onBeforeUnmount(() => {
           <DialogTitle>{{ priorityDialogTitle }}</DialogTitle>
           <DialogDescription>{{ priorityDialogHint }}</DialogDescription>
         </DialogHeader>
+        <Alert
+          v-if="priorityDialog.account && (healthRestrictionSummary(priorityDialog.account.name) || priorityDialog.account.unavailable)"
+          class="border-amber-500/30 bg-amber-500/10 text-amber-700 dark:text-amber-300"
+        >
+          <ShieldAlert />
+          <AlertDescription class="space-y-1 text-xs">
+            <p v-if="healthRestrictionSummary(priorityDialog.account.name)">
+              {{ t('当前存在模型质量降权限制：', 'Model quality priority cap active: ') }}{{ healthRestrictionSummary(priorityDialog.account.name) }}。
+              {{ t(`新数值会保存为基础优先级，但实际生效值仍会被压制在 ${health?.accounts?.[priorityDialog.account.name]?.policy.cap ?? -2}，直到连续 2 次正常巡检恢复或移除对应检测项。`, `The new value will be saved as the base priority, while the effective priority remains capped at ${health?.accounts?.[priorityDialog.account.name]?.policy.cap ?? -2} until 2 consecutive healthy scheduled checks or the check is removed.`) }}
+            </p>
+            <p v-if="priorityDialog.account.unavailable">
+              {{ t('修改优先级不会清除 CPA 的「不可用」标记；请查看凭证详情或执行「巡检」排查原因。', 'Changing priority does not clear CPA\'s Unavailable flag. Open credential details or run Inspect to check the cause.') }}
+            </p>
+          </AlertDescription>
+        </Alert>
         <FieldGroup>
           <Field>
             <FieldLabel>{{ t('优先级模式', 'Priority Mode') }}</FieldLabel>
