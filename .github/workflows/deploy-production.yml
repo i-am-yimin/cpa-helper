@@ -1,4 +1,4 @@
-name: Deploy AI Gateway
+name: Build CPA release candidate
 
 on:
   push:
@@ -23,9 +23,10 @@ jobs:
       packages: write
     outputs:
       image: ${{ steps.image.outputs.ref }}
+      digest: ${{ steps.build.outputs.digest }}
     steps:
-      - uses: actions/checkout@v6
-      - uses: actions/setup-node@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version-file: frontend/.nvmrc
           cache: npm
@@ -52,7 +53,7 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends nginx
           python3 -m unittest discover -s deploy -p 'test_*.py' -v
-      - uses: actions/setup-go@v6
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
         with:
           go-version-file: backend/go.mod
           cache-dependency-path: backend/go.sum
@@ -78,15 +79,15 @@ jobs:
             sleep 1
           done
           npx playwright test sso.spec.ts
-      - uses: docker/setup-buildx-action@v4
-      - uses: docker/login-action@v4
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
       - name: Build immutable production image
         id: build
-        uses: docker/build-push-action@v7
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
         with:
           context: .
           platforms: linux/amd64
@@ -102,23 +103,19 @@ jobs:
           DIGEST: ${{ steps.build.outputs.digest }}
         run: echo "ref=ghcr.io/i-am-yimin/cpa-helper:sha-${GITHUB_SHA}@${DIGEST}" >> "$GITHUB_OUTPUT"
 
-  deploy:
+  receipt:
     needs: build
-    runs-on: [self-hosted, linux, cpa-helper-deploy]
-    timeout-minutes: 15
-    permissions:
-      contents: read
-      packages: read
+    name: CPA ${{ needs.build.outputs.digest }}
+    permissions: {}
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
     steps:
-      # No checkout or JavaScript action executes on the production node.
-      - name: Deploy verified images and check health
+      - name: Validate immutable candidate
+        shell: bash
         env:
           IMAGE: ${{ needs.build.outputs.image }}
-          REGISTRY_USER: ${{ github.actor }}
-          REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          DIGEST: ${{ needs.build.outputs.digest }}
         run: |
           set -euo pipefail
-          {
-            printf '%s\n' "$REGISTRY_USER"
-            printf '%s\n' "$REGISTRY_TOKEN"
-          } | sudo -n /usr/local/sbin/cpa-helper-deploy "$IMAGE" "$GITHUB_SHA"
+          [[ "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]
+          test "$IMAGE" = "ghcr.io/i-am-yimin/cpa-helper:sha-${GITHUB_SHA}@${DIGEST}"
